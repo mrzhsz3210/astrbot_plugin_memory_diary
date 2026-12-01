@@ -8,6 +8,7 @@ import importlib
 import json
 import time
 from datetime import datetime, timedelta
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -15,7 +16,9 @@ from astrbot.api.provider import ProviderRequest
 
 from harness import env, loader
 from harness.fakes import make_event
-from harness.world import DIARY_TEXT, World, message
+from harness.world import DIARY_TEXT, World as HarnessWorld, message
+
+World = partial(HarnessWorld, persona_prompt="测试默认人格")
 
 SENDER = "10001"
 OTHER = "20002"
@@ -544,7 +547,7 @@ async def test_companion_identity_requires_observed_matching_bot_account_scope()
         assert await plugin._companion_read(_read_request()) == {"items": []}
 
         await plugin.on_any_message(make_event("你好"))
-        assert ( "aiocqhttp", "99999", "99999") in plugin._companion_sender_scopes[SENDER]
+        assert ("aiocqhttp", "99999", UMO) in plugin._companion_sender_scopes[SENDER]
         assert (await plugin._companion_read(_read_request()))["items"]
         role_request = _read_request()
         role_request["context"]["role"] = "another-role"
@@ -643,19 +646,21 @@ async def test_companion_search_large_snapshot_is_single_pass_and_yields_event_l
             data[plugin._sig_entry(name)] = plugin._entry_sig(SENDER, name, text).encode()
         plugin._write_zip_atomic(plugin._diary_path(SENDER), data)
 
+        import threading
+
+        loop = asyncio.get_running_loop()
+        loop_responded = threading.Event()
         original_load = plugin._load_entry
         load_calls = [0]
+
         def counted_load(*args, **kwargs):
+            if not load_calls[0]:
+                loop.call_soon_threadsafe(loop_responded.set)
+                assert loop_responded.wait(timeout=1), "检索占用了事件循环"
             load_calls[0] += 1
             return original_load(*args, **kwargs)
+
         plugin._load_entry = counted_load
-        heartbeat_ticks = [0]
-        async def heartbeat():
-            while True:
-                await asyncio.sleep(0.05)
-                heartbeat_ticks[0] += 1
-        heartbeat_task = asyncio.create_task(heartbeat())
-        await asyncio.sleep(0)
         started = time.perf_counter()
         result = await asyncio.wait_for(
             plugin._companion_read(_read_request(
@@ -664,15 +669,10 @@ async def test_companion_search_large_snapshot_is_single_pass_and_yields_event_l
             timeout=5,
         )
         elapsed = time.perf_counter() - started
-        heartbeat_task.cancel()
-        try:
-            await heartbeat_task
-        except asyncio.CancelledError:
-            pass
         assert result == {"items": []}
         assert elapsed < 5
         assert load_calls[0] == entry_count
-        assert heartbeat_ticks[0] >= 1
+        assert loop_responded.is_set()
         assert plugin._search_index.stats["builds"] + plugin._search_index.stats["rebuilds"] <= 1
 
 

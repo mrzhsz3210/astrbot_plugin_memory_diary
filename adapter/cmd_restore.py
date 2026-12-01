@@ -37,10 +37,9 @@ class RestoreCommandsMixin:
 
         # v0.7.7（Bug C）：回收站关闭不等于"没有恢复途径"——自动备份是
         # 独立通道（防外部删除），只要日记本异常且有备份，备份恢复仍可用
-        live_path = self._diary_path(sender_id)
-        live_broken = live_path.exists() and self._all_entries_tampered(sender_id)
+        damage = self._backup_recovery_reason(sender_id)
         backups = []
-        if not live_path.exists() or live_broken:
+        if damage:
             try:
                 backups = self.list_diary_backups(sender_id)
             except Exception as e:
@@ -96,6 +95,8 @@ class RestoreCommandsMixin:
             )
 
         def _backup_line(i: int, item: dict) -> str:
+            if item.get("unreadable"):
+                return f"B{i}. {item['label']} 的自动备份（无法读取，请检查口令和备份文件）"
             labels = "、".join(
                 f"{d[:4]}-{d[4:6]}-{d[6:]}" for d in item.get("days") or []
             )
@@ -109,9 +110,8 @@ class RestoreCommandsMixin:
                 + "\n".join(_item_line(i, item) for i, item in enumerate(items, 1))
             )
         if backups:
-            state = "已丢失" if not live_path.exists() else "全部条目验签失败"
             sections.append(
-                f"💾 当前日记本{state}，可从自动备份恢复：\n"
+                f"💾 当前日记本{damage}，可从自动备份恢复：\n"
                 + "\n".join(
                     _backup_line(i, item) for i, item in enumerate(backups, 1)
                 )
@@ -212,33 +212,17 @@ class RestoreCommandsMixin:
             labels = "、".join(
                 f"{d[:4]}-{d[4:6]}-{d[6:]}" for d in restored
             )
-            canned = f"📖 已恢复 {len(restored)} 天的日记：{labels}"
-            if skipped:
-                skip_labels = "、".join(
-                    f"{d[:4]}-{d[4:6]}-{d[6:]}" for d in skipped
-                )
-                canned += (
-                    f"\n（{skip_labels} 在当前日记里已有更新的内容，"
-                    "没有覆盖放回）"
-                )
-            self._op_mark(sender_id)
-            await ev.send(
-                ev.plain_result(
-                    await self._say(
-                        ev.unified_msg_origin,
-                        canned,
-                        f"用户刚从回收站找回了 {len(restored)} 天的日记，具体是：{labels}。"
-                        f"请用你自己的口吻确认恢复完成（必须原样保留日记日期：{labels}），"
-                        "语气体贴一点（失而复得的回忆），一两句话即可。",
-                    )
-                    + (
-                        f"\n（{'、'.join(f'{d[:4]}-{d[4:6]}-{d[6:]}' for d in skipped)} "
-                        "已有更新内容，未覆盖）"
-                        if skipped
-                        else ""
-                    )
-                )
+            canned = (
+                f"📖 已恢复 {len(restored)} 天的日记：{labels}"
+                if restored else "📖 已恢复日记本的附属资料。"
             )
+            if skipped:
+                skip_labels = "、".join(f"{d[:4]}-{d[4:6]}-{d[6:]}" for d in skipped)
+                canned += f"\n（{skip_labels} 已有更新内容，未覆盖）"
+            if (self._trash_dir() / f"{self.TRASH_FILE_RE_PREFIX}{item['id']}.zip").exists():
+                canned += "\n回收记录已保留，可在保留期内再次恢复。"
+            self._op_mark(sender_id)
+            await ev.send(ev.plain_result(canned))
             controller.stop()
 
         try:

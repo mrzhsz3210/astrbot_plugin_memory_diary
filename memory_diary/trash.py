@@ -95,8 +95,12 @@ class TrashMixin:
                 if self.ENTRY_NAME_RE.match(n)
             }
         )
+        error = self._snapshot_signature_error(sender_id, payload)
+        if error:
+            logger.warning(f"[memory_diary] 回收前校验失败: {error}")
+            return None
         meta = {
-            "version": 1,
+            "version": 2 if kind == "all" else 1,
             "owner": str(sender_id),
             "kind": str(kind),
             "days": days,
@@ -130,6 +134,10 @@ class TrashMixin:
         try:
             self._trash_dir().mkdir(parents=True, exist_ok=True)
             self._write_zip_atomic(path, entries)
+            verified_meta, verified_payload = self._read_trash_item(path)
+            if verified_meta != {k: v for k, v in meta.items() if k != "sig"} or verified_payload != signed_payload:
+                path.unlink(missing_ok=True)
+                return None
         except Exception as e:
             logger.warning(f"[memory_diary] 回收站写入失败: {e}")
             return None
@@ -140,6 +148,13 @@ class TrashMixin:
         return trash_id
 
     # ------------------------- 读取 / 清单 -------------------------
+
+    def _discard_trash_item(self, trash_id):
+        path = self._trash_dir() / f"{self.TRASH_FILE_RE_PREFIX}{trash_id}.zip"
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning(f"[memory_diary] 回收站记录清理失败（{path.name}）: {exc}")
 
     def _read_trash_item(self, path: Path):
         """读回收站条目并验签，返回 (meta, payload)；失败返回 (None, None)。"""
@@ -206,8 +221,7 @@ class TrashMixin:
         - restored_days：实际放回的天（YYYYMMDD 列表）；
         - skipped_days：回收站里有、但当前日记已存在同一天（不覆盖新内容）；
         - error：整体失败原因（非空时前两者的语义为空）。
-        恢复成功后回收站条目删除；部分恢复（有 skipped）也删除——
-        跳过的天是用户主动放弃的旧版本，不应再留第二份。
+        恢复完整时移除回收记录；有冲突时保留快照至保留期结束。
         """
         sender_id = str(sender_id)
         path = (
@@ -221,69 +235,62 @@ class TrashMixin:
         if str(meta.get("owner")) != sender_id:
             return [], [], "这条回收站记录不属于当前人格名下的日记"
 
-        # 逐篇验签（签名是删除时的原签，域含身份）：不过验的绝不放回
-        diary_payload = {}
-        images_payload = {}
-        tampered = []
-        for name, blob in payload.items():
-            if self.ENTRY_NAME_RE.match(name):
-                text = blob.decode("utf-8")
-                actual = (
-                    payload.get(self._sig_entry(name), b"")
-                    .decode("utf-8", "ignore")
-                    .strip()
-                )
-                if not self._entry_sig_matches(sender_id, name, text, actual):
-                    tampered.append(name)
-                    continue
-                diary_payload[name] = text
-            elif self.IMAGE_NAME_RE.match(name):
-                sig = payload.get(self._image_sig_entry(name), b"").decode(
-                    "utf-8", "ignore"
-                ).strip()
-                if not sig or not self._image_sig_matches(
-                    sender_id, name, blob, sig
-                ):
-                    tampered.append(name)
-                    continue
-                images_payload[name] = blob
-        if tampered:
-            logger.warning(
-                f"[memory_diary] 回收站条目 {trash_id} 有 {len(tampered)} 个"
-                "条目验签失败，已跳过不恢复"
-            )
-
-        # 读当前日记 zip（存在则整体合并；不存在则按空本子建）
+        whole = meta.get("version") == 2 and meta.get("kind") == "all"
         live_path = self._diary_path(sender_id)
         live = {}
         if live_path.exists():
             try:
                 with self._diary_zip(live_path) as z:
                     live = {n: z.read(n) for n in z.namelist()}
-            except Exception as e:
-                return [], [], f"当前日记文件读取失败（{e}），恢复未进行"
+            except Exception as exc:
+                return [], [], f"当前日记文件读取失败（{exc}），恢复未进行"
+        error = self._snapshot_signature_error(sender_id, payload)
+        if error:
+            return [], [], error
+        if whole and not live:
+            return self._commit_trash_restore(sender_id, path, payload, meta["days"], [], retain=False)
+        if whole:
+            error = self._snapshot_signature_error(sender_id, live)
+            if error:
+                return [], [], error
 
         restored, skipped = [], []
         out = dict(live)
-        for name, text in diary_payload.items():
+        for name, raw in payload.items():
+            if not self.ENTRY_NAME_RE.match(name):
+                continue
             if name in live:
                 skipped.append(self._entry_day(name))
                 continue
-            # 上面的验签循环已保证签名存在且通过（缺失/不符都进了 tampered），
-            # 这里只搬原签，绝不替任何条目重签（与保存路径同一条红线）
-            out[name] = text.encode("utf-8")
-            out[self._sig_entry(name)] = payload[self._sig_entry(name)]
+            out[name] = raw
+            sig = self._sig_entry(name)
+            out[sig] = payload[sig]
             restored.append(self._entry_day(name))
-        for name, blob in images_payload.items():
-            if name in live:
-                continue
-            out[name] = blob
-            sig_name = self._image_sig_entry(name)
-            if sig_name in payload:
-                out[sig_name] = payload[sig_name]
+        restored_days = set(restored)
+        for name, raw in payload.items():
+            if self.IMAGE_NAME_RE.match(name) and name not in live and Path(name).name[:8] in restored_days:
+                out[name] = raw
+                sig = self._image_sig_entry(name)
+                out[sig] = payload[sig]
 
         # 批注切片：按 id 去重合并回 annotations.json（整体重签）
-        ann_note = ""
+        retain = bool(skipped)
+        if whole:
+            try:
+                retain |= self._restore_whole_sidecars(sender_id, live, out, payload)
+            except (KeyError, TypeError, ValueError) as exc:
+                return [], [], f"交接信或素材数据无法合并（{exc}），已保留回收记录"
+            anns, provenance = self._trash_slices(sender_id, payload, set(restored))
+            if not skipped and self.ANNOTATIONS_ENTRY not in live and self.ANNOTATIONS_ENTRY in payload:
+                out[self.ANNOTATIONS_ENTRY] = payload[self.ANNOTATIONS_ENTRY]
+                out[self.ANNOTATIONS_SIG_ENTRY] = payload[self.ANNOTATIONS_SIG_ENTRY]
+            elif anns and not self._merge_annotations_slice(sender_id, out, anns):
+                return [], [], "批注合并失败，已保留回收站和当前日记"
+            if not skipped and self.PROVENANCE_ENTRY not in live and self.PROVENANCE_ENTRY in payload:
+                out[self.PROVENANCE_ENTRY] = payload[self.PROVENANCE_ENTRY]
+                out[self.PROVENANCE_SIG_ENTRY] = payload[self.PROVENANCE_SIG_ENTRY]
+            elif provenance and not self._merge_provenance_slice(sender_id, out, provenance):
+                return [], [], "来源记录合并失败，已保留回收站和当前日记"
         slice_raw = payload.get("trash_annotations_slice.json")
         if slice_raw:
             try:
@@ -304,7 +311,7 @@ class TrashMixin:
                     sender_id, out, slice_items
                 )
                 if not ann_ok:
-                    ann_note = "（批注因现有批注文件验签异常未合并）"
+                    return [], [], "批注合并失败，已保留回收站和当前日记"
 
         # 来源切片：按条目名合并回 provenance.json（整体重签）
         prov_raw = payload.get("trash_provenance_slice.json")
@@ -321,9 +328,10 @@ class TrashMixin:
                 if str(k)[:8] in set(restored)
             }
             if slice_entries:
-                self._merge_provenance_slice(sender_id, out, slice_entries)
+                if not self._merge_provenance_slice(sender_id, out, slice_entries):
+                    return [], [], "来源记录合并失败，已保留回收站和当前日记"
 
-        if not restored:
+        if not restored and out == live:
             if skipped:
                 return [], sorted(set(skipped)), (
                     "这些天在当前日记里已经有更新的内容，没有覆盖放回"
@@ -334,19 +342,62 @@ class TrashMixin:
             out[self.README_ZIP_ENTRY] = self._readme_text(sender_id, "").encode(
                 "utf-8"
             )
+        return self._commit_trash_restore(sender_id, path, out, restored, skipped, retain)
+
+    def _restore_whole_sidecars(self, sender_id, live, out, snapshot) -> bool:
+        """保留当前交接信，合并队列和归档；有冲突时保留原回收记录。"""
+        retain = False
+        for entry, sig in (
+            (self.CURRENT_SELF_ENTRY, self.CURRENT_SELF_SIG_ENTRY),
+            (self.CURRENT_SELF_ARCHIVE_ENTRY, self.CURRENT_SELF_ARCHIVE_SIG_ENTRY),
+            (self.MATERIALS_ENTRY, self.MATERIALS_SIG_ENTRY),
+        ):
+            if entry not in snapshot:
+                continue
+            if entry not in live:
+                out[entry], out[sig] = snapshot[entry], snapshot[sig]
+                continue
+            if live[entry] == snapshot[entry]:
+                continue
+            if entry == self.CURRENT_SELF_ENTRY:
+                retain = True
+                continue
+            current = json.loads(live[entry])
+            old = json.loads(snapshot[entry])
+            merged = list(current["items"])
+            if entry == self.MATERIALS_ENTRY:
+                by_id = {item["id"]: item for item in merged}
+                for item in old["items"]:
+                    existing = by_id.get(item["id"])
+                    if existing is None:
+                        merged.append(item)
+                    elif existing != item:
+                        retain = True
+                signer = self._materials_sig
+            else:
+                merged.extend(item for item in old["items"] if item not in merged)
+                signer = self._current_self_archive_sig
+            if merged != current["items"]:
+                current["items"] = merged
+                out[entry] = json.dumps(current, ensure_ascii=False, indent=2).encode()
+                out[sig] = signer(sender_id, out[entry]).encode()
+        return retain
+
+    def _commit_trash_restore(self, sender_id, path, out, restored, skipped, retain):
         try:
-            self._write_zip_atomic(live_path, out)
+            self._write_zip_atomic(self._diary_path(sender_id), out)
         except Exception as e:
             return [], [], f"写回日记文件失败（{e}），恢复未进行"
         self._invalidate_search_index(sender_id)
         self._registry_mark(sender_id)  # v0.7.7：恢复成功，登记册同步
         try:
-            path.unlink(missing_ok=True)
+            if not retain:
+                path.unlink(missing_ok=True)
         except Exception as e:
             logger.warning(f"[memory_diary] 回收站条目清理失败（{path.name}）: {e}")
         logger.info(
             f"[memory_diary] 已从回收站恢复 {len(restored)} 天日记"
-            f"（条目 {trash_id}）{ann_note}"
+            f"（条目 {path.stem}）"
         )
         return sorted(set(restored)), sorted(set(skipped)), ""
 

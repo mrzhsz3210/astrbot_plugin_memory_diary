@@ -953,7 +953,7 @@ class IllustrationMixin:
     async def _propose_persona_image_desc(self, umo: str, hint: str = "") -> str:
         """从当前人设提炼一版"画图专用"形象描述（初始化仪式 / 重拟共用）。"""
         try:
-            provider = await self.context.get_using_provider_async(umo=umo)
+            provider = await self._chat_provider(umo)
         except Exception:
             provider = None
         if provider is None:

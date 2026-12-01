@@ -1,0 +1,11 @@
+# AstrBot installs the repository archive when the marketplace supplies a repository URL.
+/.gitattributes export-ignore
+/.gitignore export-ignore
+/.github export-ignore
+/AGENTS.md export-ignore
+/baseline export-ignore
+/docs export-ignore
+/evaluation export-ignore
+/tests export-ignore
+/tools export-ignore
+/RELEASE_NOTES_*.md export-ignore

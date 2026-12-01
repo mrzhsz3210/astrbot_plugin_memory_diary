@@ -148,7 +148,7 @@ async def test_web_unlock_token_flow():
             plugin.web_delete_days,
             _post({"file_key": file_key, "days": ["20261022"], "tk": token}),
         )
-        assert deleted["body"] == {"deleted": 1, "remaining": 1, "missing": 0}
+        assert deleted["body"] == {"deleted": 1, "remaining": 1, "missing": 0, "trash_retention_days": 30}
 
         # 旧 pw 通道兼容保留
         legacy = await _call(

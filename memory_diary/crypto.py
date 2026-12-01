@@ -102,8 +102,8 @@ class StorageCryptoMixin:
         return self.decrypt_diary_bytes(raw, secret, identity or path.name)
 
     @contextmanager
-    def _diary_zip(self, path: Path):
-        raw = self._read_diary_bytes(path)
+    def _diary_zip(self, path: Path, *, identity: str = ""):
+        raw = self._read_diary_bytes(path, identity=identity)
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
             yield archive
 

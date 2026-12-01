@@ -14,7 +14,9 @@ import json
 import os
 import re
 import secrets
+import unicodedata
 import zipfile
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -871,35 +873,36 @@ class StorageMixin:
             return False
         return hmac.compare_digest(expected, str(actual).strip())
 
-    def _read_annotations_entry(self, sender_id: str):
-        """从 zip 读出批注原始字节与签名。返回 (raw 或 None, actual, 错误标记)。
+    def _entry_archive(self, sender_id: str, archive):
+        if archive is not None:
+            return nullcontext(archive)
+        return self._diary_zip(self._diary_path(sender_id))
 
-        错误标记 "" 成功（raw 可能为 None 表示条目缺失）；"tampered" 读失败。
-        """
+    def _read_signed_sidecar(self, sender_id: str, entry: str, signature: str, archive=None):
         if not self._is_allowed(sender_id):
             return None, "", "tampered"
-        path = self._diary_path(sender_id)
-        if not path.exists():
-            return None, "", ""
         try:
-            with self._diary_zip(path) as z:
-                names = set(z.namelist())
-                if self.ANNOTATIONS_ENTRY not in names:
+            with self._entry_archive(sender_id, archive) as z:
+                try:
+                    raw = z.read(entry)
+                except KeyError:
                     return None, "", ""
-                raw = z.read(self.ANNOTATIONS_ENTRY)
-                actual = (
-                    z.read(self.ANNOTATIONS_SIG_ENTRY).decode("utf-8", "ignore").strip()
-                    if self.ANNOTATIONS_SIG_ENTRY in names
-                    else ""
-                )
+                try:
+                    actual = z.read(signature).decode("utf-8", "ignore").strip()
+                except KeyError:
+                    actual = ""
                 return raw, actual, ""
+        except FileNotFoundError:
+            return None, "", ""
         except Exception as e:
-            logger.error(f"[memory_diary] 读取批注文件失败: {e}")
+            logger.error(f"[memory_diary] 读取 {entry} 失败: {e}")
             return None, "", "tampered"
 
-    def load_annotations(self, sender_id: str):
+    def load_annotations(self, sender_id: str, *, archive=None):
         """读取批注侧车。返回 (规范 dict, status)，status ∈ ok/missing/tampered/no_key。"""
-        raw, actual, err = self._read_annotations_entry(sender_id)
+        raw, actual, err = self._read_signed_sidecar(
+            sender_id, self.ANNOTATIONS_ENTRY, self.ANNOTATIONS_SIG_ENTRY, archive
+        )
         if err:
             return self._annotations_empty(), "tampered"
         if raw is None:
@@ -921,7 +924,9 @@ class StorageMixin:
 
     def annotations_status(self, sender_id: str) -> str:
         """只验签不解析：返回 ok/missing/tampered/no_key（供指令层给提示）。"""
-        raw, actual, err = self._read_annotations_entry(sender_id)
+        raw, actual, err = self._read_signed_sidecar(
+            sender_id, self.ANNOTATIONS_ENTRY, self.ANNOTATIONS_SIG_ENTRY
+        )
         if err:
             return "tampered"
         if raw is None:
@@ -1182,32 +1187,11 @@ class StorageMixin:
             return False
         return hmac.compare_digest(expected, str(actual).strip())
 
-    def _read_provenance_entry(self, sender_id: str):
-        """从 zip 读出来源侧车原始字节与签名。返回 (raw 或 None, actual, 错误标记)。"""
-        if not self._is_allowed(sender_id):
-            return None, "", "tampered"
-        path = self._diary_path(sender_id)
-        if not path.exists():
-            return None, "", ""
-        try:
-            with self._diary_zip(path) as z:
-                names = set(z.namelist())
-                if self.PROVENANCE_ENTRY not in names:
-                    return None, "", ""
-                raw = z.read(self.PROVENANCE_ENTRY)
-                actual = (
-                    z.read(self.PROVENANCE_SIG_ENTRY).decode("utf-8", "ignore").strip()
-                    if self.PROVENANCE_SIG_ENTRY in names
-                    else ""
-                )
-                return raw, actual, ""
-        except Exception as e:
-            logger.error(f"[memory_diary] 读取来源侧车失败: {e}")
-            return None, "", "tampered"
-
-    def load_provenance(self, sender_id: str):
+    def load_provenance(self, sender_id: str, *, archive=None):
         """读取来源侧车。返回 (规范 dict, status)，status ∈ ok/missing/tampered/no_key。"""
-        raw, actual, err = self._read_provenance_entry(sender_id)
+        raw, actual, err = self._read_signed_sidecar(
+            sender_id, self.PROVENANCE_ENTRY, self.PROVENANCE_SIG_ENTRY, archive
+        )
         if err:
             return self._provenance_empty(), "tampered"
         if raw is None:
@@ -1803,13 +1787,35 @@ class StorageMixin:
         items.sort(key=lambda x: (str(x.get("created_at") or ""), str(x.get("id") or "")))
         return items, status
 
+    def _persona_display_label(self, identity: str, archived: str = "") -> str:
+        base, key = split_diary_identity(identity)
+        if not key:
+            return ""
+        prefs = self._load_pref_data(base)
+        labels = prefs.get("persona_display_names") or {}
+        legacy = prefs.get("persona_legacy_owners") or {}
+        name = labels.get(identity) if isinstance(labels, dict) else None
+        if not name and isinstance(legacy, dict):
+            name = legacy.get(key)
+        if not isinstance(name, str) or not name:
+            if isinstance(legacy, dict) and key in legacy and legacy[key] is None:
+                name = key + "（旧本，归属待确认）"
+            elif re.fullmatch(r"~[0-9a-f]{64}", key) and (not archived or archived == key):
+                return "未记录名称的人格"
+            else:
+                name = archived or key
+        return "".join(
+            f"\\u{ord(c):04x}" if unicodedata.category(c) in {"Cc", "Cf", "Zl", "Zp"} else c
+            for c in name
+        )
+
     def _readme_text(self, sender_id: str, sender_name: str) -> str:
         # v0.7.7：人格隔离身份（<QQ>::p::<persona>）整串写进「用户ID」行——
         # Web 侧验签/读日记都靠它回推出存储身份；另补两行可读的归属信息。
         # 无人格维度时不加这两行（与旧版逐字节一致）。
         base, pid = split_diary_identity(sender_id)
         persona_lines = (
-            f"主人QQ：{base}\n所属人格：{pid}\n" if pid else ""
+            f"主人QQ：{base}\n所属人格：{self._persona_display_label(sender_id)}\n" if pid else ""
         )
         return (
             "记忆日记\n"
@@ -1934,7 +1940,7 @@ class StorageMixin:
             )
         return ""
 
-    def _load_entry(self, sender_id: str, entry_name: str):
+    def _load_entry(self, sender_id: str, entry_name: str, *, archive=None):
         """读取一篇日记。返回 (content, tampered)。
 
         验签必须用 zip 里的**原文**：签名是在保存时对落盘原文算的
@@ -1945,9 +1951,8 @@ class StorageMixin:
         """
         if not self._is_allowed(sender_id):
             return "", True
-        path = self._diary_path(sender_id)
         try:
-            with self._diary_zip(path) as z:
+            with self._entry_archive(sender_id, archive) as z:
                 raw = z.read(entry_name).decode("utf-8")
                 try:
                     actual = z.read(self._sig_entry(entry_name)).decode("utf-8").strip()
@@ -2210,14 +2215,28 @@ class StorageMixin:
         self._set_memos(sender_id, data, memos)
         return self._save_pref_data(sender_id, data)
 
-    def _load_memos(self, sender_id: str, scene: str = "", scope: str = "") -> list:
+    def _load_memos(
+        self, sender_id: str, scene: str = "", scope: str = "", *, for_write: bool = False
+    ) -> list:
         """读取备忘；具体群只返回本群，旧群备忘不会自动进入任何群。"""
         if not self._is_allowed(sender_id):
             return []
-        memos = self._memos_of(sender_id, self._load_pref_data(sender_id))
-        if not isinstance(memos, list):
-            return []
-        memos = [m for m in memos if isinstance(m, dict) and m.get("text")]
+        data = self._load_pref_data(sender_id)
+        memos = [
+            m for m in self._memos_of(sender_id, data) if isinstance(m, dict) and m.get("text")
+        ]
+        if for_write:
+            # 旧版备忘没有编号。先保存编号，再让写作协程带着这批编号等待模型。
+            seen = set()
+            changed = False
+            for memo in memos:
+                memo_id = memo.get("id")
+                if not isinstance(memo_id, str) or not memo_id or memo_id in seen:
+                    memo["id"] = secrets.token_hex(16)
+                    changed = True
+                seen.add(memo["id"])
+            if changed and not self._save_pref_data(sender_id, data):
+                raise OSError("备忘编号保存失败，请检查数据目录的写入权限或磁盘空间")
         if scope:
             wanted = parse_scope(scope).value
             memos = [m for m in memos if self._memo_scope(m) == wanted]
@@ -2242,6 +2261,7 @@ class StorageMixin:
         data = self._load_pref_data(sender_id)
         memos = self._load_memos(sender_id)
         record = {
+            "id": secrets.token_hex(16),
             "time": self._now().strftime("%Y-%m-%d %H:%M"),
             "text": self._sanitize_closing_tags(text.strip()),
             "scene": "group" if current.startswith("group:") else "private",
@@ -2258,6 +2278,20 @@ class StorageMixin:
         ok = self._save_pref_data(sender_id, data)
         total = len([m for m in capped if self._memo_scope(m) == current])
         return total, ok
+
+    def _consume_memos(self, sender_id: str, memo_ids: set[str]) -> bool:
+        """日记落盘后，从当前人格的最新备忘列表划掉本篇用过的记录。"""
+        if not self._is_allowed(sender_id):
+            return False
+        data = self._load_pref_data(sender_id)
+        memos = self._memos_of(sender_id, data)
+        kept = [m for m in memos if not (
+            isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"] in memo_ids
+        )]
+        if len(kept) == len(memos):
+            return True
+        self._set_memos(sender_id, data, kept)
+        return self._save_pref_data(sender_id, data)
 
     def _clear_memos(
         self, sender_id: str, scenes: tuple = ("private", "group"), scopes: tuple = ()
@@ -2830,7 +2864,7 @@ class StorageMixin:
         self._registry_mark(sender_id)
         return entry_name
 
-    def _migrate_legacy(self, sender_id: str):
+    def _migrate_legacy(self, sender_id: str, *, archive=None):
         """把 v1.x 明文 / v2.0 单篇 zip / v3.0 按篇条目 迁移为按天归档。
 
         返回 "migrated" / "tampered" / None。
@@ -2840,20 +2874,22 @@ class StorageMixin:
             return None
         path = self._diary_path(sender_id)
 
-        if path.exists():
+        if archive is not None or path.exists():
             try:
-                with self._diary_zip(path) as z:
-                    data = {n: z.read(n) for n in z.namelist()}
+                with self._entry_archive(sender_id, archive) as z:
+                    names = z.namelist()
+                    v3_entries = sorted(n for n in names if self._V3_ENTRY_RE.match(n))
+                    legacy_days = sorted(n for n in names if self._LEGACY_DAY_RE.match(n))
+                    if not v3_entries and not legacy_days and "diary.md" not in names:
+                        return None
+                    data = {n: z.read(n) for n in names}
             except zipfile.BadZipFile:
                 return None
             except Exception as e:
                 logger.warning(f"[memory_diary] 迁移读取失败: {e}")
                 return None
-            names = set(data)
 
             # v3.0 按篇 / v3.1~3.3 平铺按天 → 合并迁入 diaries/ + sigs/
-            v3_entries = sorted(n for n in names if self._V3_ENTRY_RE.match(n))
-            legacy_days = sorted(n for n in names if self._LEGACY_DAY_RE.match(n))
             if v3_entries or legacy_days:
                 day_map: dict = {}  # day -> [(label, text)]
                 for n in v3_entries:
@@ -3001,8 +3037,33 @@ class StorageMixin:
         return None
 
     def _delete_diary(self, sender_id: str) -> bool:
+        deleted, _ = self._delete_whole_diary(sender_id)
+        return deleted
+
+    def _delete_whole_diary(self, sender_id: str) -> tuple[bool, int]:
+        """返回删除结果和已验证回收记录的保留天数。"""
         if not self._is_allowed(sender_id):
-            return False
+            return False, 0
+        path = self._diary_path(sender_id)
+        retention = self._trash_retention_days()
+        legacy = self._legacy_diary_paths(sender_id)
+        trash_id = None
+        if retention:
+            if any(item.exists() for item in legacy):
+                self._migrate_legacy(sender_id)
+                if any(item.exists() for item in legacy):
+                    return False, 0
+            if not path.exists():
+                return False, 0
+            try:
+                with self._diary_zip(path) as archive:
+                    snapshot = {name: archive.read(name) for name in archive.namelist()}
+                trash_id = self._trash_write(sender_id, kind="all", payload=snapshot)
+                if not trash_id:
+                    return False, 0
+            except Exception as exc:
+                logger.warning(f"[memory_diary] 整本回收失败，已保留原件: {exc}")
+                return False, 0
         # P2-4：整包删除会连 zip 内的 provenance 一起删掉——先把 external 幂等
         # 记录转存到独立墓碑侧车，否则桥重放同一 ext_id 会把已删日记整篇复活。
         self._tombstone_all_provenance(sender_id)
@@ -3017,55 +3078,21 @@ class StorageMixin:
                 }
                 for item in materials["items"]
             ])
-        # v0.7.7 回收站：整包软删除——正文/签名/插图/批注/来源整体移入 trash/，
-        # 保留期内可 /恢复日记 原样找回（签名随行，恢复时重新验签）。
-        # 回收站写入失败时中止删除（宁可不删，也不让用户的数据不可恢复）；
-        # zip 本身已损坏读不出时退化为硬删除（本来也无法通过验签恢复）。
-        path = self._diary_path(sender_id)
-        if path.exists() and self._trash_retention_days() > 0:
-            try:
-                with self._diary_zip(path) as z:
-                    all_data = {n: z.read(n) for n in z.namelist()}
-            except Exception as e:
-                all_data = None
-                logger.warning(
-                    f"[memory_diary] 删除前读取日记 zip 失败，本次不进入回收站: {e}"
-                )
-            if all_data is not None:
-                payload = {
-                    n: b
-                    for n, b in all_data.items()
-                    if self.ENTRY_NAME_RE.match(n)
-                    or n.startswith("sigs/")
-                    or self.IMAGE_NAME_RE.match(n)
-                }
-                annotations_slice, prov_slice = self._trash_slices(
-                    sender_id, all_data, None
-                )
-                if (
-                    self._trash_write(
-                        sender_id,
-                        kind="all",
-                        payload=payload,
-                        annotations_slice=annotations_slice,
-                        provenance_slice=prov_slice,
-                    )
-                    is None
-                ):
-                    return False
         existed = False
-        for p in (path, *self._legacy_diary_paths(sender_id)):
+        for original in (path, *legacy):
             try:
-                if p.exists():
-                    p.unlink()
+                if original.exists():
+                    original.unlink()
                     existed = True
-            except Exception as e:
-                logger.warning(f"[memory_diary] 删除文件失败（{p}）: {e}")
-        self._invalidate_search_index(sender_id)
+            except OSError as exc:
+                if trash_id and path.exists():
+                    self._discard_trash_item(trash_id)
+                logger.warning(f"[memory_diary] 删除文件失败（{original}）: {exc}")
+                return False, 0
         if existed:
-            # 插件内整包删除：销记（剩下的"凭空消失"才算外部删除）
+            self._invalidate_search_index(sender_id)
             self._registry_unmark(sender_id)
-        return existed
+        return existed, retention if existed else 0
 
     def _trash_slices(self, sender_id: str, data: dict, days):
         """从 zip 条目 dict 提取批注/来源切片（随删除进回收站）。
@@ -3142,6 +3169,10 @@ class StorageMixin:
                 deleted_days.add(self._entry_day(n))
         if not remove:
             return 0
+        if all(n in remove for n in data if self.ENTRY_NAME_RE.match(n)):
+            deleted, _ = self._delete_whole_diary(sender_id)
+            return len(deleted_days) if deleted else 0
+
         # 插图和对应日期绑定（文件名词缀 "<日期>_"）：删某天的日记时一并清掉，
         # 不留孤儿图片占空间；注意"全部删除"走 _delete_diary（整包删除）。
         if deleted_days:
@@ -3153,21 +3184,17 @@ class StorageMixin:
         # v0.7.7 回收站：先把要删的条目连同批注/来源切片移入 trash/，
         # 回收站写入失败时中止删除（返回 0），不做不可恢复的硬删除。
         # 批注级联发生在 data 原地修改之前捕获切片，保证恢复时原样合并回去。
+        trash_id = None
         if self._trash_retention_days() > 0:
             payload = {n: data[n] for n in remove if n in data}
             annotations_slice, prov_slice = self._trash_slices(
                 sender_id, data, deleted_days
             )
-            if (
-                self._trash_write(
-                    sender_id,
-                    kind="entries",
-                    payload=payload,
-                    annotations_slice=annotations_slice,
-                    provenance_slice=prov_slice,
-                )
-                is None
-            ):
+            trash_id = self._trash_write(
+                sender_id, kind="entries", payload=payload,
+                annotations_slice=annotations_slice, provenance_slice=prov_slice,
+            )
+            if not trash_id:
                 return 0
 
         # 批注级联：删某天日记时一并清掉锚定该天的批注（与插图同理，不留孤儿批注）。
@@ -3190,22 +3217,12 @@ class StorageMixin:
                     and self._entry_day(item["absorbed_entry"]) in deleted_days
                 ])
 
-        remaining_days = [
-            n for n in data if self.ENTRY_NAME_RE.match(n) and n not in remove
-        ]
         try:
-            if not remaining_days:
-                if material_status == "ok":
-                    self.record_tombstones(sender_id, [
-                        {"source": item["source"], "ext_id": item["ext_id"], "at": item.get("submitted_at", "")}
-                        for item in materials["items"]
-                    ])
-                path.unlink(missing_ok=True)  # 一天都不剩 → 整个 zip 删掉
-                self._registry_unmark(sender_id)  # v0.7.7：插件内删除，销记
-            else:
-                out = {n: b for n, b in data.items() if n not in remove}
-                self._write_zip_atomic(path, out)
+            out = {n: b for n, b in data.items() if n not in remove}
+            self._write_zip_atomic(path, out)
         except Exception as e:
+            if trash_id:
+                self._discard_trash_item(trash_id)
             logger.warning(f"[memory_diary] 删除日记条目失败: {e}")
             return 0
         self._invalidate_search_index(sender_id)
@@ -3657,9 +3674,9 @@ class StorageMixin:
         self._registry_mark(sender_id)  # v0.7.7：导入成功，登记册同步
         return mode
 
-    def _zip_owner_info(self, path: Path):
-        """从 zip 内 说明.txt 解析（主人QQ, 昵称）；缺失返回空串。"""
-        owner, nick = "", ""
+    def _zip_book_info(self, path: Path):
+        """读取包内保存的身份、昵称与人格显示名。"""
+        owner, nick, persona = "", "", ""
         try:
             with self._diary_zip(path) as z:
                 txt = z.read(self.README_ZIP_ENTRY).decode("utf-8", "replace")
@@ -3669,8 +3686,15 @@ class StorageMixin:
             m = re.search(r"^用户昵称：(.*)$", txt, re.M)
             if m:
                 nick = m.group(1).strip()
+            m = re.search(r"^所属人格：([^\r\n]*)", txt, re.M)
+            if m:
+                persona = m.group(1)
         except Exception:
             pass
+        return owner, nick, persona
+
+    def _zip_owner_info(self, path: Path):
+        owner, nick, _ = self._zip_book_info(path)
         return owner, nick
 
     def _owner_map_path(self) -> Path:

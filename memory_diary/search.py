@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from contextlib import ExitStack
 
 from .constants import ANNOTATION_SELF_PLACEHOLDER
 from .log import logger
@@ -126,9 +127,29 @@ def _evidence_selected(classified: str, requested: str) -> bool:
     return classified == requested
 
 
-def _collect_search_documents(
+def _collect_search_documents(plugin, sender_id: str, **filters):
+    """正文、签名和侧车来自同一份快照；旧格式迁移写回后重开新包。"""
+    path = plugin._diary_path(sender_id)
+    with ExitStack() as stack:
+        try:
+            archive = stack.enter_context(plugin._diary_zip(path)) if path.exists() else None
+            migration = plugin._migrate_legacy(sender_id, archive=archive)
+            if migration == "migrated":
+                stack.close()
+                archive = stack.enter_context(plugin._diary_zip(path))
+        except Exception as exc:
+            logger.warning(f"[memory_diary] 搜索读取日记包失败: {exc}")
+            return [], True
+        if archive is None:
+            return [], migration == "tampered"
+        documents, tampered = _documents_from_archive(plugin, sender_id, archive, **filters)
+        return documents, tampered or migration == "tampered"
+
+
+def _documents_from_archive(
     plugin,
     sender_id: str,
+    archive,
     *,
     scope: str = "",
     day: str = "",
@@ -140,24 +161,28 @@ def _collect_search_documents(
 ):
     requested = normalize_evidence_type(evidence_type)
     allowed = set(readable_scopes(scope, plugin.config.get("group_share_map", ""))) if scope else None
-    annotations, ann_status = plugin.load_annotations(sender_id)
+    annotations, ann_status = plugin.load_annotations(sender_id, archive=archive)
     annotated_days = {
         str(item.get("entry") or "")[:8]
         for item in (annotations.get("annotations") or [])
         if isinstance(item, dict)
     } if ann_status in ("ok", "missing") else set()
     try:
-        provenance, provenance_status = plugin.load_provenance(sender_id)
+        provenance, provenance_status = plugin.load_provenance(sender_id, archive=archive)
     except Exception:
         provenance, provenance_status = {"entries": {}}, "tampered"
     provenance_entries = provenance.get("entries") if provenance_status == "ok" else {}
     documents = []
     tampered_any = ann_status == "tampered" or provenance_status == "tampered"
-    for entry in reversed(plugin._list_entries(sender_id)):
+    entries = sorted(
+        {name for name in archive.namelist() if plugin.ENTRY_NAME_RE.match(name)},
+        reverse=True,
+    )
+    for entry in entries:
         entry_day = plugin._entry_day(entry)
         if day and entry_day != str(day).replace("-", ""):
             continue
-        content, tampered = plugin._load_entry(sender_id, entry)
+        content, tampered = plugin._load_entry(sender_id, entry, archive=archive)
         if tampered:
             tampered_any = True
             continue
@@ -268,10 +293,15 @@ def _result_document(doc: dict, keywords: list[str]) -> dict:
     }
 
 
-def search_diaries(
+def search_diaries(plugin, sender_id: str, query: str = "", **filters):
+    """返回一条查询的证据结果。"""
+    return search_diary_queries(plugin, sender_id, [query], **filters)[0]
+
+
+def search_diary_queries(
     plugin,
     sender_id: str,
-    query: str = "",
+    queries: list[str],
     *,
     scope: str = "",
     day: str = "",
@@ -283,19 +313,37 @@ def search_diaries(
     limit: int = 20,
     evidence_type: str = "user",
 ):
-    """返回统一证据结果；scope 为空仅供已鉴权的管理端跨场景检索。"""
-    if not plugin._is_allowed(sender_id):
+    """在同一份验签原文上分别检索原查询及其扩展词组。"""
+    allowed = plugin._is_allowed(sender_id)
+    if not allowed:
         plugin._invalidate_search_index(sender_id)
-        return {"results": [], "total": 0, "tampered": False, "disabled": True}
-    if not bool(plugin.config.get("local_search_enabled", True)):
-        return {"results": [], "total": 0, "tampered": False, "disabled": True}
+    if not allowed or not bool(plugin.config.get("local_search_enabled", True)):
+        return [
+            {"results": [], "total": 0, "tampered": False, "disabled": True}
+            for _ in queries
+        ]
     requested = normalize_evidence_type(evidence_type)
-    keywords = [normalize_search_text(part) for part in str(query or "").split() if part]
     documents, tampered_any = _collect_search_documents(
         plugin, sender_id, scope=scope, day=day, mode=mode, origin=origin,
         has_annotations=has_annotations, has_images=has_images,
         evidence_type=requested,
     )
+    start = max(0, int(offset or 0))
+    size = min(100, max(1, int(limit or 20)))
+    responses = []
+    for query in queries:
+        ranked, keywords = _rank_search_query(plugin, sender_id, documents, query, requested)
+        responses.append({
+            "results": [_result_document(doc, keywords) for doc in ranked[start:start + size]],
+            "total": len(ranked),
+            "tampered": tampered_any,
+            "disabled": False,
+        })
+    return responses
+
+
+def _rank_search_query(plugin, sender_id, documents, query, requested):
+    keywords = [normalize_search_text(part) for part in str(query or "").split() if part]
     ranked = documents
     if keywords:
         try:
@@ -307,16 +355,7 @@ def search_diaries(
             plugin._search_index.note_fallback()
             logger.warning(f"[memory_diary] 内存检索索引不可用，已回退线性搜索: {exc}")
             ranked = _linear_documents(documents, keywords, requested)
-    results = [_result_document(doc, keywords) for doc in ranked]
-    total = len(results)
-    start = max(0, int(offset or 0))
-    size = min(100, max(1, int(limit or 20)))
-    return {
-        "results": results[start:start + size],
-        "total": total,
-        "tampered": tampered_any,
-        "disabled": False,
-    }
+    return ranked, keywords
 
 
 def search_diaries_multi(

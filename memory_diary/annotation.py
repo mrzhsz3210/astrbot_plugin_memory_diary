@@ -366,7 +366,7 @@ class AnnotationMixin:
                 return {**result, "reason": "no_diary"}
             cfg = self._annotation_cfg()
             try:
-                provider = await self.context.get_using_provider_async(umo=umo)
+                provider = await self._chat_provider(umo)
             except Exception as e:
                 logger.warning(f"[memory_diary] 获取批注生成模型失败: {e}")
                 return {**result, "reason": "no_provider"}
@@ -885,7 +885,7 @@ class AnnotationMixin:
         try:
             cfg = self._annotation_cfg()
             try:
-                provider = await self.context.get_using_provider_async(umo=umo)
+                provider = await self._chat_provider(umo)
             except Exception as e:
                 logger.warning(f"[memory_diary] 写回蒸馏获取模型失败: {e}")
                 return None

@@ -7,7 +7,7 @@ import json
 
 from ..memory_diary.log import logger
 from ..memory_diary.scope import scope_from_event
-from ..memory_diary.search import normalize_evidence_type, search_diaries
+from ..memory_diary.search import normalize_evidence_type, search_diaries, search_diary_queries
 from ..memory_diary.search_assist import (
     merge_evidence_results,
     parse_query_expansion,
@@ -49,9 +49,7 @@ class SearchCommandsMixin:
         if not query or not bool(self.config.get("search_query_expansion_enabled", False)):
             return [], "disabled"
         try:
-            provider = await self.context.get_using_provider_async(
-                umo=event.unified_msg_origin
-            )
+            provider = await self._chat_provider(event.unified_msg_origin)
             if provider is None:
                 return [], "provider_unavailable"
             context = await self._search_context_for_expansion(event)
@@ -82,9 +80,7 @@ class SearchCommandsMixin:
             return candidates
         candidates = candidates[:20]
         try:
-            provider = await self.context.get_using_provider_async(
-                umo=event.unified_msg_origin
-            )
+            provider = await self._chat_provider(event.unified_msg_origin)
             if provider is None:
                 return candidates
             payload = [
@@ -142,14 +138,11 @@ class SearchCommandsMixin:
                 f"[memory_diary] 查询扩展状态={status}，新增关键词组={len(expanded)}"
                 "（不记录关键词或日记正文）"
             )
-        searches = []
-        for route, item_query in enumerate(dict.fromkeys(queries), 1):
-            candidate_kwargs = dict(kwargs)
-            candidate_kwargs["offset"] = 0
-            candidate_kwargs["limit"] = 20 if rerank else max(20, int(limit or 20))
-            result = search_diaries(self, identity, item_query, **candidate_kwargs)
-            searches.append(result)
-            if expansion:
+        kwargs["offset"] = 0
+        kwargs["limit"] = 20 if rerank else max(20, int(limit or 20))
+        searches = search_diary_queries(self, identity, list(dict.fromkeys(queries)), **kwargs)
+        if expansion:
+            for route, result in enumerate(searches, 1):
                 logger.info(
                     f"[memory_diary] 扩展检索第 {route} 路：命中 {result.get('total', 0)} 条"
                 )

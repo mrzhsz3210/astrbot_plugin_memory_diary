@@ -28,9 +28,11 @@ import os
 import secrets
 import shutil
 import time
+import zipfile
 from pathlib import Path
 
 from .common import split_diary_identity
+from .errors import DiaryDecryptionError
 from .log import logger
 
 
@@ -80,7 +82,8 @@ class BackupMixin:
 
     def list_diary_backups(self, sender_id: str) -> list:
         """某身份名下的滚动备份清单（新到旧）：[{name, label, days}]。"""
-        stem = self._diary_path(sender_id).stem
+        live = self._diary_path(sender_id)
+        stem = live.stem
         backup_dir = self._backup_dir()
         items = []
         if not backup_dir.is_dir():
@@ -96,14 +99,15 @@ class BackupMixin:
                 )
             days = []
             try:
-                with self._diary_zip(path) as z:
+                with self._diary_zip(path, identity=live.name) as z:
                     days = sorted(
                         self._entry_day(n)
                         for n in z.namelist()
                         if self.ENTRY_NAME_RE.match(n)
                     )
             except Exception:
-                pass
+                items.append({"name": path.name, "label": label, "days": [], "unreadable": True})
+                continue
             items.append({"name": path.name, "label": label, "days": days})
         return items
 
@@ -185,15 +189,19 @@ class BackupMixin:
         条目为空（无日记）或 zip 读不出来都不算——前者无据可判，
         后者走既有的 corrupt 隔离口径。
         """
+        return self._backup_recovery_reason(sender_id) == "全部条目验签失败"
+
+    def _backup_recovery_reason(self, sender_id: str) -> str:
+        """备份可以接替缺失、压缩损坏或全部正文验签失败的日记。"""
         path = self._diary_path(sender_id)
         if not path.exists():
-            return False
+            return "已丢失"
         try:
             with self._diary_zip(path) as z:
                 names = set(z.namelist())
                 entries = sorted(n for n in names if self.ENTRY_NAME_RE.match(n))
                 if not entries:
-                    return False
+                    return ""
                 for n in entries:
                     sig_name = self._sig_entry(n)
                     actual = (
@@ -204,10 +212,14 @@ class BackupMixin:
                     if self._entry_sig_matches(
                         sender_id, n, z.read(n).decode("utf-8"), actual
                     ):
-                        return False
-                return True
+                        return ""
+                return "全部条目验签失败"
+        except DiaryDecryptionError:
+            return "密文认证失败"
+        except zipfile.BadZipFile:
+            return "压缩包损坏"
         except Exception:
-            return False
+            return ""
 
     def _external_damage_scan(self) -> list:
         """启动时的外部破坏扫描：消失的登记包 + 全量验签失败的包，ERROR 日志。
@@ -245,45 +257,19 @@ class BackupMixin:
 
     # ------------------------- 从备份恢复 -------------------------
 
-    def restore_diary_backup(self, sender_id: str, backup_name: str):
-        """把一份滚动备份放回为当前日记包。返回 (恢复的天数列表, 错误信息)。
-
-        恢复前对备份包**全量验签**：正文逐篇、插图逐张、批注/来源侧车整包，
-        任何一项不过都拒绝（fail-closed，与读取口径一致）；
-        当前已存在的（可能被外部捏造的）日记包先隔离成 .corrupt-* 副本。
-        """
-        sender_id = str(sender_id)
-        backup_dir = self._backup_dir()
-        name = str(backup_name or "")
-        # 防目录穿越：只认本目录下 "<该身份文件stem>_*.zip" 的真实文件
-        stem = self._diary_path(sender_id).stem
-        path = backup_dir / name
-        if (
-            not name.startswith(f"{stem}_")
-            or not name.endswith(".zip")
-            or "/" in name
-            or "\\" in name
-            or not path.exists()
-        ):
-            return [], "找不到这份备份"
-        try:
-            with self._diary_zip(path) as z:
-                data = {n: z.read(n) for n in z.namelist()}
-        except Exception as e:
-            return [], f"备份包读取失败（{e}）"
+    def _snapshot_signature_error(self, sender_id: str, data: dict) -> str:
+        """校验正文、插图和各签名侧车，供整本回收与备份恢复共用。"""
         names = set(data)
         entries = sorted(n for n in names if self.ENTRY_NAME_RE.match(n))
-        if not entries:
-            return [], "这份备份里没有日记"
         try:
             for n in entries:
                 sig_name = self._sig_entry(n)
                 if sig_name not in names:
-                    return [], f"备份缺少 {self._entry_label(n)} 的签名，已拒绝恢复"
+                    return f"日记包缺少 {self._entry_label(n)} 的签名，已拒绝恢复"
                 text = data[n].decode("utf-8")
                 actual = data[sig_name].decode("utf-8", "ignore").strip()
                 if not self._entry_sig_matches(sender_id, n, text, actual):
-                    return [], f"备份里 {self._entry_label(n)} 验签失败，已拒绝恢复"
+                    return f"日记包里 {self._entry_label(n)} 验签失败，已拒绝恢复"
             for n in sorted(names):
                 if self.IMAGE_NAME_RE.match(n):
                     sig_name = self._image_sig_entry(n)
@@ -295,7 +281,7 @@ class BackupMixin:
                     if not actual or not self._image_sig_matches(
                         sender_id, n, data[n], actual
                     ):
-                        return [], f"备份里的插图 {n} 验签失败，已拒绝恢复"
+                        return f"日记包里的插图 {n} 验签失败，已拒绝恢复"
             for entry, sig_entry, checker in (
                 (
                     self.ANNOTATIONS_ENTRY,
@@ -313,7 +299,7 @@ class BackupMixin:
                         data.get(sig_entry, b"").decode("utf-8", "ignore").strip()
                     )
                     if not checker(sender_id, data[entry], actual):
-                        return [], "备份的附属文件验签失败，已拒绝恢复"
+                        return "日记包的附属文件验签失败，已拒绝恢复"
             # 交接信 / 素材队列 / 锚点归档：与各自读取路径同口径的 compare_digest
             for entry, sig_entry, signer in (
                 (
@@ -338,17 +324,58 @@ class BackupMixin:
                     )
                     expected = signer(sender_id, data[entry])
                     if not actual or not hmac.compare_digest(expected, actual):
-                        return [], "备份的附属文件验签失败，已拒绝恢复"
+                        return "日记包的附属文件验签失败，已拒绝恢复"
         except Exception as e:
-            return [], f"备份验签过程出错（{e}），已拒绝恢复"
+            return f"日记包验签过程出错（{e}），已拒绝恢复"
 
+        return ""
+
+    def restore_diary_backup(self, sender_id: str, backup_name: str):
+        """把一份滚动备份放回为当前日记包。返回 (恢复的天数列表, 错误信息)。
+
+        恢复前对备份包**全量验签**：正文逐篇、插图逐张、批注/来源侧车整包，
+        任何一项不过都拒绝（fail-closed，与读取口径一致）；
+        当前已存在的（可能被外部捏造的）日记包先隔离成 .corrupt-* 副本。
+        """
+        sender_id = str(sender_id)
+        backup_dir = self._backup_dir()
+        name = str(backup_name or "")
+        # 防目录穿越：只认本目录下 "<该身份文件stem>_*.zip" 的真实文件
+        stem = self._diary_path(sender_id).stem
+        path = backup_dir / name
+        if (
+            not name.startswith(f"{stem}_")
+            or not name.endswith(".zip")
+            or "/" in name
+            or "\\" in name
+            or not path.exists()
+        ):
+            return [], "找不到这份备份"
+        try:
+            with self._diary_zip(path, identity=self._diary_path(sender_id).name) as z:
+                data = {n: z.read(n) for n in z.namelist()}
+        except Exception as e:
+            return [], f"备份包读取失败（{e}）"
+        error = self._snapshot_signature_error(sender_id, data)
+        if error:
+            return [], error
+        entries = sorted(n for n in data if self.ENTRY_NAME_RE.match(n))
+        if not entries:
+            return [], "这份备份里没有日记"
         live = self._diary_path(sender_id)
         try:
             if live.exists():
-                # 现有文件（可能是外部捏造/改写的）先隔离，绝不静默覆盖
-                self._quarantine_corrupt(live)
-            backup_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, live)
+                damage = self._backup_recovery_reason(sender_id)
+                if not damage:
+                    return [], "当前日记本仍可使用，已保留现有内容"
+                if damage == "密文认证失败":
+                    with path.open("rb") as backup:
+                        if not self.is_diary_encrypted(backup.read(len(self.DIARY_ENCRYPT_MAGIC))):
+                            return [], "当前日记无法解锁，请先核对口令或选择可解锁的加密备份"
+                stamp = self._now().strftime("%Y%m%d_%H%M%S")
+                quarantine = live.with_suffix(f".corrupt-{stamp}-{secrets.token_hex(4)}.zip")
+                shutil.copy2(live, quarantine)
+            self._write_zip_atomic(live, data)
         except Exception as e:
             return [], f"放回备份失败（{e}）"
         self._invalidate_search_index(sender_id)

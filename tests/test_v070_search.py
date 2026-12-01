@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 from harness.fakes import FakeWebRequest, make_event
 from harness.world import World
 from memory_diary.search import evidence_snippet, search_diaries
@@ -25,6 +27,26 @@ async def test_search_nfkc_casefold_and_filters_and_snippet():
         assert search_diaries(plugin, SENDER, "", mode="brief")["total"] == 1
         snippet = evidence_snippet("开头" + "长" * 300 + "关键词" + "尾" * 300, ["关键词"])
         assert len(snippet) <= 242 and "关键词" in snippet
+
+
+async def test_search_reads_legacy_entries_after_verified_migration():
+    async with World() as world:
+        plugin = world.refactor.plugin
+        path = plugin._diary_path(SENDER)
+        name = "20261023.md"
+        text = "旧本里的薄荷。"
+        legacy = {name: text.encode(), "20261023.sig": b"broken"}
+        plugin._write_zip_atomic(path, legacy)
+        original = path.read_bytes()
+        refused = search_diaries(plugin, SENDER, "薄荷")
+        assert refused["results"] == [] and refused["tampered"]
+        assert path.read_bytes() == original
+
+        legacy["20261023.sig"] = plugin._entry_sig(SENDER, name, text).encode()
+        plugin._write_zip_atomic(path, legacy)
+        result = search_diaries(plugin, SENDER, "薄荷")
+        assert [item["entry"] for item in result["results"]] == ["diaries/20261023.md"]
+        assert not result["tampered"]
 
 
 async def test_search_group_isolation_share_and_tamper_fail_closed():
@@ -234,19 +256,15 @@ async def test_search_loads_provenance_once_and_encrypted_zip_behaves_same():
             SENDER, "另一天用户事实", origin="private", mode="full", entry_name_hint="20261024"
         )
         assert plugin.record_self_provenance(SENDER, "20261023", [self_text])
-        calls = 0
-        original = plugin.load_provenance
-
-        def counted(sender_id):
-            nonlocal calls
-            calls += 1
-            return original(sender_id)
-
-        plugin.load_provenance = counted
-        assert search_diaries(plugin, SENDER, "翻出了")["total"] == 0
-        private = search_diaries(plugin, SENDER, "翻出了", evidence_type="self")
-        assert private["total"] == 1 and private["results"][0]["self_masked"]
-        assert calls == 2
+        with (
+            patch.object(plugin, "decrypt_diary_bytes", wraps=plugin.decrypt_diary_bytes) as decrypt,
+            patch.object(plugin, "_diary_zip", wraps=plugin._diary_zip) as open_zip,
+            patch.object(plugin, "load_provenance", wraps=plugin.load_provenance) as provenance,
+        ):
+            assert search_diaries(plugin, SENDER, "翻出了")["total"] == 0
+            private = search_diaries(plugin, SENDER, "翻出了", evidence_type="self")
+            assert private["total"] == 1 and private["results"][0]["self_masked"]
+            assert decrypt.call_count == open_zip.call_count == provenance.call_count == 2
 
 
 async def test_recall_and_model_tool_support_evidence_type_without_scope_changes():

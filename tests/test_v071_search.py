@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import sqlite3
+from unittest.mock import patch
 
 from astrbot.api.provider import ProviderRequest
 
@@ -194,7 +195,9 @@ async def test_query_expansion_default_zero_call_and_strict_fallback():
 
         plugin.config["search_query_expansion_enabled"] = True
         inst.provider.replies = ['{"queries":["南淮大学","升学"]}']
-        output = "\n".join(await inst.run_handler("recall", make_event("/回忆 学校")))
+        with patch.object(plugin, "_diary_zip", wraps=plugin._diary_zip) as open_zip:
+            output = "\n".join(await inst.run_handler("recall", make_event("/回忆 学校")))
+            assert open_zip.call_count == 1
         assert "南淮大学" in output and len(inst.provider.calls) == 1
         assert "不得回答查询" in inst.provider.calls[0]["system_prompt"]
 

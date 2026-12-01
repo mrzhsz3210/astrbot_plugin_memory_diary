@@ -1,4 +1,4 @@
-/* 记忆日记 · 活页日记本视图
+/* 记忆日记 · 日记本阅读页
  * 通过 window.AstrBotPluginView bridge 与插件后端通信（iframe 无 Dashboard cookie 权限）。
  */
 const bridge = window.AstrBotPluginView;
@@ -32,13 +32,14 @@ let inflightDay = null;
 /* 批量删除（v0.6.1）：目录里勾选的日期，用 d.day（YYYYMMDD）作键。
  * 勾选只对当前用户/当前目录有意义，切换用户或刷新目录时必须清空。 */
 const selectedDays = new Set();
-/* 批量删除提交中：防重复点击，同时锁住顶栏按钮与目录复选框 */
+let choosingDays = false;
+/* 提交期间锁住选择与删除操作 */
 let deleting = false;
 
 /* ---------- 界面偏好：字号 / 字体（存后端，按面板账号分开） ---------- */
 const FONT_FAMILIES = [
-  { key: "kai", label: "楷体", css: '"STKaiti","KaiTi","楷体","Noto Serif SC",serif' },
-  { key: "song", label: "宋体", css: '"SimSun","宋体","Noto Serif SC",serif' },
+  { key: "kai", label: "楷体", css: '"STKaiti","KaiTi","楷体",var(--title-font)' },
+  { key: "song", label: "宋体", css: 'var(--title-font)' },
   { key: "sans", label: "黑体", css: '"Microsoft YaHei","微软雅黑","PingFang SC",sans-serif' },
 ];
 const FONT_SIZE_MIN = 13;
@@ -99,6 +100,9 @@ function applyPrefs() {
     item.setAttribute("aria-pressed", String(active));
   }
   root.setProperty("--d-font-size", prefs.font_size + "px");
+  $("fontSizeValue").textContent = prefs.font_size;
+  $("btnFontSmaller").disabled = prefs.font_size <= FONT_SIZE_MIN;
+  $("btnFontLarger").disabled = prefs.font_size >= FONT_SIZE_MAX;
   const fam =
     FONT_FAMILIES.find((f) => f.key === prefs.font_family) || FONT_FAMILIES[0];
   root.setProperty("--d-font-family", fam.css);
@@ -142,7 +146,7 @@ function setPaperTheme(theme) {
   prefs.paper_theme = theme;
   applyPrefs();
   const saving = savePrefs();
-  closeMenus();
+  closeMenus(null, true);
   return saving;
 }
 
@@ -188,7 +192,7 @@ async function loadPrefs() {
       }
     }
     if (typeof r.brand === "string" && r.brand) {
-      $("brand").textContent = "📖 " + r.brand + "的日记本";
+      $("brand").textContent = r.brand + "的日记本";
       document.title = "记忆日记 · " + r.brand + "的日记本";
     }
   } catch (e) {
@@ -259,14 +263,25 @@ async function loadImageData(kind) {
   if (kind === "paper") applyPaper(); else applyBackdrop();
 }
 
-function closeMenus() {
-  $("paperMenu").hidden = true;
-  $("backdropMenu").hidden = true;
-  $("exportMenu").hidden = true;
+function setDisclosure(button, open) {
+  $(button.getAttribute("aria-controls")).hidden = !open;
+  button.setAttribute("aria-expanded", String(open));
+}
+
+function closeMenus(keep = null, restoreFocus = false) {
+  const triggers = document.querySelectorAll('#topbar [data-disclosure][aria-expanded="true"]');
+  let returnTo = null;
+  for (const trigger of triggers) {
+    const menu = $(trigger.getAttribute("aria-controls"));
+    if (keep && menu.contains(keep)) continue;
+    if (!returnTo && menu.contains(document.activeElement)) returnTo = trigger;
+    setDisclosure(trigger, false);
+  }
+  if (restoreFocus && returnTo) returnTo.focus();
 }
 
 function onImageMenuClick(kind, choice) {
-  closeMenus();
+  closeMenus(null, true);
   const apply = kind === "paper" ? applyPaper : applyBackdrop;
   const hasImage = kind === "paper" ? !!paperDataUrl : !!backdropDataUrl;
   if (choice === "default") {
@@ -477,6 +492,7 @@ function syncUserSelectLabels() {
   for (let i = 0; i < sel.options.length && i < users.length; i += 1) {
     sel.options[i].textContent = userLabel(users[i]);
   }
+  syncBookPicker();
 }
 
 /* 走「主人 QQ → 查看密码」两道闸门，用 unlock 接口换短时 token。
@@ -647,7 +663,7 @@ async function gatedGet(endpoint, params = {}, { reason = "" } = {}) {
     }
     return r;
   }
-  toast("读取失败：身份校验没有通过，请点「⟳ 刷新」重试", 5000);
+  toast("读取失败：身份校验没有通过，请点「更多 → 刷新」重试", 5000);
   return null;
 }
 
@@ -681,7 +697,7 @@ async function gatedPost(endpoint, body = {}, { reason = "" } = {}) {
   return null;
 }
 
-/* ---------- 查看密码：顶栏的锁按钮 ---------- */
+/* ---------- 查看密码 ---------- */
 function updateLockUI() {
   const btn = $("btnLock");
   const u = users.find((x) => x.file_key === currentKey);
@@ -691,7 +707,7 @@ function updateLockUI() {
   }
   const unlocked = tokenAlive(currentKey);
   btn.hidden = false;
-  btn.textContent = unlocked ? "🔓 已解锁" : "🔒 密码";
+  btn.textContent = unlocked ? "重新上锁" : "查看密码";
   btn.title = unlocked
     ? "这份日记已解锁（点击可重新上锁）"
     : "这份日记设了查看密码，点击输入";
@@ -776,17 +792,10 @@ function renderContent(text) {
     .join("\n");
 }
 
-/* ---------- 页边批注（v0.6） ----------
- * 后端 GET day/... 只在开启且有批注时返回 annotations，验签失败时返回
- * annotations_tampered。这里按 anchor（原文摘录 ≤30 字）在正文纯文本里定位：
- * 命中处插入上标角标 + 悬停/点按卡片；找不到的不丢，收进当天日记底部的
- * .ann-margin 页边区域（日记被面板外改过时锚点会失配）。
- * 全部文本一律 escape（批注/摘要/标题都来自 LLM，绝不直接拼进 HTML）。
- */
+/* 原文摘录定位到第一处匹配，失配的批注收在本篇末尾。 */
 const ANN_SKIP_SELECTOR =
   "figure.diary-img, sup, .seg-header, .ann-mark, .ann-card, .ann-margin, .ann-tampered";
-/* 批注卡片是 position: fixed 的悬浮层（见 style.css），会浮在活页本之上、
- * 不被书页裁切；下面三个常量用于打开时把它钉在角标旁并夹进视口。 */
+const annWide = window.matchMedia("(min-width: 1100px)");
 const ANN_CARD_OVERLAP = 2; /* 卡片与角标叠住 2px：鼠标从角标移进卡片时不断 :hover */
 const ANN_VIEW_MARGIN = 10; /* 卡片离视口边缘的最小距离（px） */
 const ANN_CARD_MIN_SPACE = 120; /* 可用高度太小时的下限，卡片内部滚动 */
@@ -828,10 +837,11 @@ function annotationBodyHtml(ann) {
   return html;
 }
 
-function annotationCardHtml(ann) {
+function annotationCardHtml(ann, ord) {
   return (
-    `<span class="ann-card" role="note" data-ann-id="` +
+    `<span class="ann-card" role="note" id="ann-card-${ord}" tabindex="-1" data-ann-id="` +
     `${escapeAttr(annText(ann && ann.id))}">` +
+    `<span class="ann-label">${ord} · 页边批注</span>` +
     annotationBodyHtml(ann) +
     `</span>`
   );
@@ -876,15 +886,24 @@ function insertAnnMark(hit, anchor, ann, ord) {
   const mark = document.createElement("span");
   mark.className = "ann-mark";
   mark.setAttribute("data-ann-id", annText(ann && ann.id));
-  mark.appendChild(mid);
+  const quote = document.createElement("span");
+  quote.className = "ann-quote";
+  quote.appendChild(mid);
+  mark.appendChild(quote);
+  const expanded = annWide.matches;
   const badge =
-    `<sup class="ann-badge" data-ann-id="${escapeAttr(annText(ann && ann.id))}"` +
-    ` role="button" tabindex="0" title="页边批注">${annSupNumber(ord)}</sup>`;
-  mark.insertAdjacentHTML("beforeend", badge + annotationCardHtml(ann));
-  // 卡片是 fixed 悬浮层：鼠标移上来（悬停展开）或键盘聚焦角标时，按角标
-  // 当前位置把卡片钉好；触屏点按在 onAnnBadgeClick 里另有一处。
-  mark.addEventListener("mouseenter", () => trackAnnMark(mark));
-  mark.addEventListener("focusin", () => trackAnnMark(mark));
+    `<button type="button" class="ann-badge" data-ann-id="${escapeAttr(annText(ann && ann.id))}"` +
+    ` aria-label="第 ${ord} 条页边批注" aria-controls="ann-card-${ord}" aria-expanded="${expanded}">${annSupNumber(ord)}</button>`;
+  mark.insertAdjacentHTML("beforeend", badge + annotationCardHtml(ann, ord));
+  mark.addEventListener("pointerenter", (event) => {
+    if (event.pointerType === "mouse" && !annWide.matches) {
+      mark.classList.remove("ann-dismissed");
+      trackAnnMark(mark);
+    }
+  });
+  mark.addEventListener("pointerleave", () => {
+    if (activeAnnMark === mark && !mark.classList.contains("open")) activeAnnMark = null;
+  });
   parent.insertBefore(mark, after);
   return true;
 }
@@ -931,9 +950,14 @@ function annCardSize(card) {
 function positionAnnCard(mark) {
   const badge = mark && mark.querySelector ? mark.querySelector(".ann-badge") : null;
   const card = mark && mark.querySelector ? mark.querySelector(".ann-card") : null;
-  if (!badge || !card) return;
+  if (!badge || !card || annWide.matches) return;
   const rect = badge.getBoundingClientRect();
-  if (!rect.width && !rect.height) return;
+  const page = $("pageInner").getBoundingClientRect();
+  if (rect.bottom <= page.top || rect.top >= page.bottom) {
+    mark.classList.add("ann-dismissed");
+    closeAnnCards();
+    return;
+  }
   const vw = window.innerWidth || document.documentElement.clientWidth;
   const vh = window.innerHeight || document.documentElement.clientHeight;
   const size = annCardSize(card);
@@ -975,46 +999,42 @@ function closeAnnCards() {
   activeAnnMark = null;
   for (const mark of document.querySelectorAll(".ann-mark.open")) {
     mark.classList.remove("open");
+    mark.querySelector(".ann-badge").setAttribute("aria-expanded", String(annWide.matches));
   }
 }
 
-/* 触屏没有 hover：点角标切换卡片；点页面空白处收起 */
 function onAnnBadgeClick(e) {
-  const target = e.target;
-  const badge =
-    target && target.closest ? target.closest(".ann-badge") : null;
+  const badge = e.target.closest(".ann-badge");
   if (!badge) {
-    if (target && target.closest && target.closest(".ann-card")) return;
-    closeAnnCards();
+    if (!e.target.closest(".ann-card")) closeAnnCards();
     return;
   }
   const mark = badge.closest(".ann-mark");
-  if (!mark) return;
+  const card = mark.querySelector(".ann-card");
+  if (annWide.matches) {
+    card.focus({ preventScroll: true });
+    card.scrollIntoView({ block: "nearest" });
+    return;
+  }
   const willOpen = !mark.classList.contains("open");
   closeAnnCards();
+  mark.classList.toggle("ann-dismissed", !willOpen);
   if (willOpen) {
     mark.classList.add("open");
+    badge.setAttribute("aria-expanded", "true");
     trackAnnMark(mark);
+    if (e.detail === 0) card.focus({ preventScroll: true });
   }
-  e.preventDefault();
-  e.stopPropagation();
 }
 
 function onAnnBadgeKeydown(e) {
-  if (e.key !== "Enter" && e.key !== " ") return;
-  const target = e.target;
-  const badge =
-    target && target.closest ? target.closest(".ann-badge") : null;
-  if (!badge) return;
-  const mark = badge.closest(".ann-mark");
-  if (!mark) return;
-  const willOpen = !mark.classList.contains("open");
+  if (e.defaultPrevented || e.key !== "Escape" || annWide.matches) return;
+  const mark = e.target.closest(".ann-mark") || activeAnnMark;
+  if (!mark || !mark.isConnected) return;
   closeAnnCards();
-  if (willOpen) {
-    mark.classList.add("open");
-    trackAnnMark(mark);
-  }
-  e.preventDefault();
+  mark.classList.add("ann-dismissed");
+  mark.querySelector(".ann-badge").focus({ preventScroll: true });
+  e.stopPropagation();
 }
 
 function applyAnnotations(annotations, tampered) {
@@ -1030,25 +1050,23 @@ function applyAnnotations(annotations, tampered) {
   }
   if (!Array.isArray(annotations) || annotations.length === 0) return;
   const missed = [];
-  const usedAnchors = {};
+  const usedAnchors = new Set();
   let ord = 0;
   for (const ann of annotations) {
     if (!ann || typeof ann !== "object") continue;
     ord += 1;
     const anchor = annText(ann.anchor).trim();
     // 同一锚点只标正文里第一处：重复锚点不再二次命中
-    if (anchor && !usedAnchors[anchor]) {
+    if (anchor && !usedAnchors.has(anchor)) {
       const hit = findAnnAnchor(anchor);
       if (hit) {
-        usedAnchors[anchor] = true;
+        usedAnchors.add(anchor);
         if (insertAnnMark(hit, anchor, ann, ord)) continue;
       }
     }
     missed.push({ ann });
   }
   if (missed.length) appendAnnMargin(missed);
-  // 卡片是 fixed 悬浮层，打开时才按角标位置落位（见 positionAnnCard），
-  // 这里不需要预先量版。零批注时上面已提前返回，DOM 不变。
 }
 
 /* ---------- 日记插图：注入 DOM 后逐张异步回填 ----------
@@ -1173,11 +1191,38 @@ function userLabel(u) {
   const lock = u.protected ? "🔒 " : "";
   const warn = u.alert === "tampered" ? "⚠️ " : "";
   const nick = visibleText(u.nickname);
-  const qq = String(u.owner || "").trim();
-  const days = `${u.day_count} 天`;
-  if (nick && qq) return `${warn}${lock}${nick}（QQ ${qq} · ${days}）`;
-  if (qq) return `${warn}${lock}QQ ${qq}（${days}）`;
-  return `${warn}${lock}${u.nickname}（${days}）`;
+  const qq = String(u.account || u.owner || "").trim();
+  const persona = u.persona ? `人格「${u.persona}」 · ` : "";
+  const days = `${persona}${u.day_count} 天`;
+  const label = (nick && qq) ? `${nick}（QQ ${qq} · ${days}）`
+    : `${nick || (qq ? "QQ " + qq : "未知昵称")}（${days}）`;
+  const ambiguous = users.some((other) =>
+    other.file_key !== u.file_key && (other.account || other.owner) === (u.account || u.owner)
+    && String(other.persona || "").replace(/\s+/g, " ") === String(u.persona || "").replace(/\s+/g, " ")
+    && visibleText(other.nickname) === nick
+  );
+  return `${warn}${lock}${label}${ambiguous ? " · " + u.file_key : ""}`;
+}
+
+function syncBookPicker() {
+  const user = users.find((item) => item.file_key === currentKey);
+  const picker = $("userSelect");
+  picker.disabled = !user;
+  $("btnSearch").disabled = !user;
+  $("btnMaterials").disabled = !user;
+  picker.title = user ? "切换日记本 · " + userLabel(user) : "暂无日记本";
+  const owner = $("currentOwner");
+  owner.hidden = !user;
+  if (user) {
+    const nick = visibleText(user.nickname);
+    const duplicate = users.some((other) =>
+      other.file_key !== user.file_key && visibleText(other.nickname) === nick
+    );
+    owner.textContent = duplicate || user.persona ? userLabel(user) : (nick || user.account || user.owner || user.file_key);
+    owner.hidden = !duplicate && $("brand").textContent === owner.textContent + "的日记本";
+  } else {
+    owner.textContent = "";
+  }
 }
 
 /* 目录/正文读取失败（P2-18）：toast 后端 message，并把右页置成明确的
@@ -1185,7 +1230,7 @@ function userLabel(u) {
  * 日记会让人以为看到的就是当前用户。 */
 function showDiaryReadFailure(e) {
   const msg = (e && e.message) || "";
-  toast(msg || "读取失败，请点「⟳ 刷新」重试", 5000);
+  toast(msg || "读取失败，请点「更多 → 刷新」重试", 5000);
   navToken += 1;
   pendingDay = null;
   viewToken += 1; // 作废仍在路上的插图回填
@@ -1195,24 +1240,26 @@ function showDiaryReadFailure(e) {
   $("dayList").innerHTML = "";
   $("btnToc").disabled = true;
   $("diaryHeader").innerHTML = "";
-  $("diaryBody").textContent = "读取失败，请点「⟳ 刷新」重试。";
-  $("pageInfo").textContent = "0 / 0";
+  $("diaryBody").textContent = "读取失败，请点「更多 → 刷新」重试。";
+  $("pageInfo").textContent = "";
+  updatePager();
   updateBatchDeleteUI();
 }
 
 /* 用户列表读取失败：首屏失败时不能只留一片空白，空舞台上给出可读的错误。 */
 function showUsersReadFailure(e) {
   const msg = (e && e.message) || "";
-  toast(msg || "读取用户列表失败，请点「⟳ 刷新」重试", 5000);
+  toast(msg || "读取用户列表失败，请点「更多 → 刷新」重试", 5000);
   $("book").hidden = true;
   $("empty").hidden = false;
   $("emptyText").textContent =
-    "读取失败，请点「⟳ 刷新」重试" + (msg ? `（${msg}）` : "");
+    "读取失败，请点「更多 → 刷新」重试" + (msg ? `（${msg}）` : "");
   $("btnExport").disabled = true;
   days = [];
   dayIdx = -1;
   $("dayList").innerHTML = "";
-  $("pageInfo").textContent = "0 / 0";
+  $("pageInfo").textContent = "";
+  updatePager();
 }
 
 async function loadUsers() {
@@ -1243,11 +1290,13 @@ async function loadUsers() {
   $("empty").hidden = has;
   $("emptyText").textContent = has
     ? ""
-    : "还没有人写过日记——也可以点右上角「导入日记」装入迁移包";
+    : "还没有人写过日记。已有迁移包可从「更多」里的「导入日记」装入。";
   $("btnExport").disabled = !has;
   if (!has) {
     viewToken += 1; // 没有任何用户：丢弃仍在路上的插图回填
     currentKey = "";
+    syncBookPicker();
+    resetToolResults();
     // 删光日记/空目录：目录与右页一起清空，否则 hidden 掉的书上还残留
     // 刚被删掉的正文、页眉与页码（看起来像删除失败）。
     days = [];
@@ -1256,14 +1305,17 @@ async function loadUsers() {
     $("btnToc").disabled = true;
     $("diaryHeader").innerHTML = "";
     $("diaryBody").textContent = "";
-    $("pageInfo").textContent = "0 / 0";
+    $("pageInfo").textContent = "";
+    updatePager();
     updateLockUI();
     return;
   }
   if (!users.some((u) => u.file_key === currentKey)) {
     currentKey = users[0].file_key;
+    resetToolResults();
   }
   sel.value = currentKey;
+  syncBookPicker();
   updateLockUI();
 }
 
@@ -1292,7 +1344,8 @@ async function loadDays() {
   $("btnToc").disabled = true;
   $("diaryHeader").innerHTML = "";
   $("diaryBody").textContent = "正在读取目录…";
-  $("pageInfo").textContent = "0 / 0";
+  $("pageInfo").textContent = "";
+  updatePager();
   updateBatchDeleteUI();
 
   let r;
@@ -1308,7 +1361,7 @@ async function loadDays() {
   if (!r) {
     // 用户在密码/QQ 对话框点了取消：不当作「没有日记」
     if (nav === navToken) {
-      $("diaryBody").textContent = "已取消解锁，请点「⟳ 刷新」重试。";
+      $("diaryBody").textContent = "已取消解锁，请点「更多 → 刷新」重试。";
     }
     return false;
   }
@@ -1318,7 +1371,8 @@ async function loadDays() {
     viewToken += 1; // 清空正文：让还在路上的旧插图请求失效
     $("diaryHeader").innerHTML = "";
     $("diaryBody").textContent = "（这个文件里还没有日记）";
-    $("pageInfo").textContent = "0 / 0";
+    $("pageInfo").textContent = "";
+    updatePager();
     dayIdx = -1;
     return true;
   }
@@ -1326,7 +1380,7 @@ async function loadDays() {
   return true;
 }
 
-/* 刷新用户列表 + 当前用户目录（顶栏「⟳ 刷新」、导入成功后用）。
+/* 刷新用户列表 + 当前用户目录（顶栏「更多 → 刷新」、导入成功后用）。
  * 失败提示都在内部给出；announce=true 且全部成功才 toast「已刷新」
  * （旧实现在 loadDays 之前就提示，失败时也会报「已刷新」）。 */
 async function refreshAll({ announce = false } = {}) {
@@ -1345,38 +1399,65 @@ async function refreshAll({ announce = false } = {}) {
   return ok;
 }
 
-function renderDayList() {
-  const ul = $("dayList");
-  ul.innerHTML = "";
-  // 目录按时间倒序展示，最新的在最上面
-  days.forEach((d, i) => {
-    const li = document.createElement("li");
-    li.dataset.i = i;
-    const checked = selectedDays.has(d.day);
-    // 复选框用 title/aria-label 带上日期：图标本身没有文字，读屏只能靠它
-    li.innerHTML =
-      `<input type="checkbox" class="day-check"` +
-      ` title="选择 ${escapeAttr(d.label)}" aria-label="选择 ${escapeAttr(d.label)}"` +
-      `${checked ? " checked" : ""}>` +
-      `<span>${escapeHtml(d.label)}</span><span class="idx">第 ${i + 1} 页</span>`;
-    if (i === dayIdx) li.classList.add("active");
-    if (checked) li.classList.add("selected");
-    li.addEventListener("click", () => {
-      showDay(i, true);
-      closeToc(); // 窄屏抽屉：点日期跳过去就合上（点复选框被 stopPropagation 拦掉，不会触发）
-    });
-    ul.appendChild(li);
-  });
-  // 没日记时抽屉里没有可勾的日期，开关一并禁用
-  $("btnToc").disabled = days.length === 0;
-  // 复选框只负责勾选，不能顺带翻页：click 事件拦住冒泡，点 li 其它区域照旧翻页
-  for (const cb of ul.querySelectorAll(".day-check")) {
-    cb.addEventListener("click", (e) => e.stopPropagation());
-    cb.addEventListener("change", onDayCheckChange);
+const weekdayFormat = new Intl.DateTimeFormat("zh-CN", { weekday: "long", timeZone: "UTC" });
+
+function entryDateParts(entry) {
+  const label = String(entry.label || entry.day);
+  const match = /^(\d{4})(\d{2})(\d{2})$/.exec(entry.day);
+  if (!match) return { month: "其他记录", title: label, label };
+  const [, year, mm, dd] = match;
+  const iso = `${year}-${mm}-${dd}`;
+  const date = new Date(iso + "T00:00:00Z");
+  if (!Number.isFinite(date.valueOf()) || !date.toISOString().startsWith(iso)) {
+    return { month: "其他记录", title: label, label };
   }
-  ul.scrollTop = ul.scrollHeight;
+  const dayTitle = `${Number(mm)} 月 ${Number(dd)} 日`;
+  // 旧日记标签可能带时分，同一天的条目沿用原来的区分信息。
+  const title = label.startsWith(iso) ? dayTitle + label.slice(iso.length) : (entry.label || dayTitle);
+  return { month: `${year} 年 ${Number(mm)} 月`, year, title, label, weekday: weekdayFormat.format(date) };
+}
+
+function renderDayList() {
+  const list = $("dayList");
+  list.replaceChildren();
+  let group;
+  let monthList;
+  // 接口按日期升序返回；翻页沿用原下标，目录和页码从最新一天开始。
+  for (let i = days.length - 1; i >= 0; i--) {
+    const date = entryDateParts(days[i]);
+    if (date.month !== group) {
+      group = date.month;
+      const section = document.createElement("section");
+      section.className = "month-group";
+      const heading = document.createElement("h3");
+      heading.className = "month-heading";
+      heading.textContent = group;
+      monthList = document.createElement("ul");
+      monthList.className = "month-days";
+      section.append(heading, monthList);
+      list.appendChild(section);
+    }
+    const li = document.createElement("li");
+    li.className = "day-row";
+    li.dataset.i = i;
+    li.innerHTML =
+      `<button type="button" class="day-button" aria-label="${escapeAttr(date.label)}">${escapeHtml(date.title)}</button>` +
+      `<label class="day-choice" hidden><input type="checkbox" class="day-check" aria-label="选择 ${escapeAttr(date.label)}">` +
+      `<span>${escapeHtml(date.title)}</span></label>`;
+    monthList.appendChild(li);
+  }
+  list.parentElement.scrollTop = 0;
+  $("btnToc").disabled = days.length === 0;
   updateBatchDeleteUI();
 }
+
+$("dayList").addEventListener("click", (event) => {
+  const button = event.target.closest(".day-button");
+  if (!button) return;
+  closeToc();
+  void showDay(Number(button.parentElement.dataset.i));
+});
+$("dayList").addEventListener("change", onDayCheckChange);
 
 /* 读一天正文：带 token，遇到 need_owner（旧 zip）/need_password 时走页面内
  * 对话框换取 token 后重试（P3-7 契约 3）。返回响应或 null。 */
@@ -1388,6 +1469,7 @@ async function fetchDayWithGates(dayStr) {
 
 async function showDay(i, animate = true) {
   if (i < 0 || i >= days.length) return;
+  updatePager(i);
   // 上一次翻页还在路上：记下最后一次，等它结束后再翻（旧实现直接 return，
   // 连按方向键时后几次按键会被静默丢掉）。
   if (loading) {
@@ -1398,8 +1480,7 @@ async function showDay(i, animate = true) {
   const nav = navToken;
   loading = true;
   inflightDay = i;
-  // 翻页/切用户前先收起上一天还开着的批注卡片：卡片是 fixed 悬浮层，不随
-  // innerHTML 一起消失；翻页动画的 transform 也会临时把 fixed 卡片夹回页面里。
+  // 请求下一篇前收起上篇的批注弹层。
   closeAnnCards();
   const page = $("pageRight");
   try {
@@ -1417,9 +1498,12 @@ async function showDay(i, animate = true) {
     // 真正替换正文前递增 token：上一页还在路上的插图请求从此刻起一律作废
     const token = (viewToken += 1);
     dayIdx = i;
+    const date = entryDateParts(day);
     $("diaryHeader").innerHTML =
-      `<span>${escapeHtml(day.label)}</span>` +
-      `<span class="stamp">第 ${i + 1} / ${days.length} 页</span>`;
+      (date.year ? `<span class="entry-year">${date.year}</span>` : "") +
+      `<h1 class="entry-date">${escapeHtml(date.title)}</h1>` +
+      (date.weekday ? `<span class="entry-weekday">${date.weekday}</span>` : "");
+    $("pageInner").scrollTop = 0;
     if (r.tampered) {
       $("diaryBody").innerHTML =
         '<span class="tampered">⚠ 这一天的日记验签失败，疑似在插件之外被修改过，已拒绝展示。</span>';
@@ -1431,13 +1515,14 @@ async function showDay(i, animate = true) {
       // 不 await：图片走异步回填，不阻塞翻页（大图 base64 可能很慢）
       void loadDiaryImages(day, token);
     }
-    $("pageInfo").textContent = `${i + 1} / ${days.length}`;
+    $("pageInfo").textContent = `第 ${days.length - i} / ${days.length} 页`;
     renderDayListActive();
   } catch (e) {
     if (nav === navToken) toast(e.message || "读取失败");
   } finally {
     loading = false;
     inflightDay = null;
+    updatePager();
     // 请求期间积压的翻页：属于当前代次才执行（切用户/刷新会换代次）
     if (pendingDay && pendingDay.nav === navToken) {
       const next = pendingDay;
@@ -1447,6 +1532,8 @@ async function showDay(i, animate = true) {
       pendingDay = null;
     }
   }
+  const selected = $("dayList").querySelector(".active");
+  if (selected && !$("pageLeft").inert) selected.scrollIntoView({ block: "nearest" });
 }
 
 /* 翻页入口（按钮 / 方向键共用）：以「正在请求的那一页」为基准，连按两次
@@ -1460,47 +1547,82 @@ function navigateDay(delta) {
   showDay(base + delta, true);
 }
 
+function updatePager(index = dayIdx) {
+  $("navbar").hidden = dayIdx < 0;
+  $("btnPrev").disabled = index <= 0;
+  $("btnNext").disabled = index < 0 || index >= days.length - 1;
+}
+
 function renderDayListActive() {
-  for (const li of $("dayList").children) {
-    li.classList.toggle("active", Number(li.dataset.i) === dayIdx);
+  for (const li of $("dayList").querySelectorAll(".day-row")) {
+    const active = Number(li.dataset.i) === dayIdx;
+    li.classList.toggle("active", active);
+    const button = li.querySelector(".day-button");
+    if (active) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
   }
 }
 
 /* ---------- 窄屏目录抽屉（v0.6.1-hotfix1） ----------
  * 宽屏目录固定在左页，这两个是空操作；窄屏时左页变成抽屉，靠它们开合。 */
+const compactToc = window.matchMedia("(max-width: 760px)");
+
 function closeToc() {
   const toc = $("pageLeft");
   if (!toc.classList.contains("toc-open")) return;
+  const focusInside = toc.contains(document.activeElement);
   toc.classList.remove("toc-open");
+  toc.inert = compactToc.matches;
   $("btnToc").setAttribute("aria-expanded", "false");
+  if (focusInside && compactToc.matches) $("btnToc").focus();
 }
 function toggleToc() {
   const toc = $("pageLeft");
-  const open = toc.classList.toggle("toc-open");
-  $("btnToc").setAttribute("aria-expanded", String(open));
+  if (toc.classList.contains("toc-open")) {
+    closeToc();
+    return;
+  }
+  toc.inert = false;
+  toc.classList.add("toc-open");
+  $("btnToc").setAttribute("aria-expanded", "true");
+  const current = choosingDays ? $("btnSelectDays") : toc.querySelector('[aria-current="page"]');
+  (current || $("btnSelectDays")).focus();
 }
 
+function syncTocLayout() {
+  closeToc();
+  const toc = $("pageLeft");
+  if (compactToc.matches && toc.contains(document.activeElement)) $("btnToc").focus();
+  toc.inert = compactToc.matches;
+}
+compactToc.addEventListener("change", syncTocLayout);
+syncTocLayout();
+
 /* ---------- 批量删除（v0.6.1） ----------
- * 目录左页勾选多个日期，顶栏一次删掉（不可恢复）。原生 confirm 在插件视图
+ * 在目录中选择日期并确认删除。原生 confirm 在插件视图
  * iframe 里会被忽略（sandbox 没有 allow-modals），确认框必须走页面内的
  * askConfirm；删除接口的两道闸门（主人 QQ / 查看密码）与翻阅、导出同一口径。
  */
 function updateBatchDeleteUI() {
   const btn = $("btnBatchDelete");
   const n = selectedDays.size;
+  const toggle = $("btnSelectDays");
+  toggle.disabled = deleting || days.length === 0;
+  toggle.setAttribute("aria-pressed", String(choosingDays));
+  toggle.textContent = choosingDays ? "取消" : "选择";
+  $("pageLeft").classList.toggle("selecting", choosingDays);
+  btn.hidden = !choosingDays;
   btn.disabled = deleting || n === 0;
-  btn.textContent = deleting
-    ? "🗑 正在删除…"
-    : n > 0
-      ? `🗑 批量删除（${n}）`
-      : "🗑 批量删除";
-  // 提交期间锁住复选框：否则用户会以为还能改所选日期
-  for (const cb of $("dayList").querySelectorAll(".day-check")) {
-    cb.disabled = deleting;
+  btn.textContent = deleting ? "正在删除…" : "批量删除" + (n ? `（${n}）` : "");
+  for (const row of $("dayList").querySelectorAll(".day-row")) {
+    row.querySelector(".day-button").hidden = choosingDays;
+    row.querySelector(".day-choice").hidden = !choosingDays;
+    row.querySelector(".day-check").disabled = deleting;
   }
 }
 
 function clearSelectedDays() {
+  choosingDays = false;
   selectedDays.clear();
   for (const cb of $("dayList").querySelectorAll(".day-check")) {
     cb.checked = false;
@@ -1510,9 +1632,19 @@ function clearSelectedDays() {
   updateBatchDeleteUI();
 }
 
-/* 复选框 change：只改选中集合与视觉，不翻页（click 冒泡已在 renderDayList 拦住） */
+$("btnSelectDays").addEventListener("click", () => {
+  if (choosingDays) {
+    clearSelectedDays();
+  } else {
+    choosingDays = true;
+    updateBatchDeleteUI();
+  }
+});
+
+/* 勾选日期只更新选择集合，翻页由目录中的阅读按钮触发。 */
 function onDayCheckChange(e) {
   const cb = e.target;
+  if (!choosingDays || !cb.matches(".day-check")) return;
   const li = cb.closest("li");
   const i = li ? Number(li.dataset.i) : -1;
   const d = Number.isInteger(i) ? days[i] : null;
@@ -1532,10 +1664,12 @@ async function deleteDaysRequest(daysToDelete) {
   const passwordReason = "删除日记需要查看密码，请输入。";
 
   for (let guard = 0; guard < 6; guard += 1) {
+    if (body.file_key !== currentKey) return null;
     let r;
     try {
       r = await bridge.apiPost("delete_days", body);
     } catch (e) {
+      if (body.file_key !== currentKey) return null;
       const msg = e.message || "";
       if (msg.includes("PASSWORD_WRONG") || msg.includes("PASSWORD_REQUIRED")) {
         // 主人改过密码 / token 过期：本地凭证作废，重新问密码换 token
@@ -1569,6 +1703,11 @@ async function deleteDaysRequest(daysToDelete) {
       return null;
     }
     // 闸门响应是 HTTP 200（need_owner / need_password），不是错误：换 token 再试
+    if (body.file_key !== currentKey) return null;
+    if (!r) {
+      toast("未收到删除结果，请刷新目录核对。", 4500);
+      return null;
+    }
     if (r.need_owner) {
       clearSessionToken(currentKey);
       delete body.tk;
@@ -1598,12 +1737,13 @@ async function deleteDaysRequest(daysToDelete) {
     updateLockUI();
     return r;
   }
-  toast("删除失败：身份校验没有通过，请点「⟳ 刷新」后重试", 5000);
+  toast("删除失败：身份校验没有通过，请点「更多 → 刷新」后重试", 5000);
   return null;
 }
 
 async function onBatchDelete() {
   if (deleting || !currentKey) return;
+  const bookKey = currentKey;
   // 只取当前目录里仍勾选的日期；顺序沿用 days（升序）
   const picked = days.filter((d) => selectedDays.has(d.day));
   if (picked.length === 0) return;
@@ -1611,9 +1751,8 @@ async function onBatchDelete() {
   const ok = await askConfirm({
     title: "确认批量删除",
     message:
-      `将删除 ${picked.length} 天日记（最新一天：${latest.label}）。\n` +
-      "删除后这些日期会从这本日记里彻底消失。",
-    warning: "⚠ 删除不可恢复，建议先「⬇ 导出日记」备份。",
+      `将删除 ${picked.length} 天日记（最新一天：${latest.label}），包括这些日期的插图和批注。`,
+    warning: "开启回收站时，日记主人可在保留期内发送 /恢复日记 找回。回收站关闭时删除不可恢复，建议先导出备份。",
     okText: "确认删除",
     danger: true,
   });
@@ -1621,20 +1760,24 @@ async function onBatchDelete() {
     toast("已取消删除");
     return;
   }
+  if (bookKey !== currentKey) return;
   const daysToDelete = picked.map((d) => d.day);
   deleting = true;
   updateBatchDeleteUI();
   try {
     toast(`正在删除 ${daysToDelete.length} 天日记…`);
     const r = await deleteDaysRequest(daysToDelete);
-    if (!r) return; // 取消或失败：提示已给出，页面数据不动
-    // 先清空选中再刷新：loadUsers / loadDays 会按 Set 回填勾选，避免删完又勾上
-    clearSelectedDays();
-    const deleted = Number(r.deleted) || 0;
+    if (!r || bookKey !== currentKey) return;
+    const deleted = r.deleted;
     const remaining = Number(r.remaining) || 0;
     // missing：后端专门回报「勾选了但 zip 里本来就不存在」的天数。不提示的话，
     // 用户在别处删过某天后会以为这次也一并删干净了（其实那几天本来就没有）。
     const missing = Number(r.missing) || 0;
+    if (!Number.isInteger(deleted) || deleted < 0 || deleted + missing !== daysToDelete.length) {
+      toast("未能确认所选日期的删除结果，请刷新目录核对。", 4500);
+      return;
+    }
+    clearSelectedDays();
     const missingNote = missing > 0 ? `，其中 ${missing} 天本来没有日记` : "";
     if (deleted === 0) {
       toast(
@@ -1643,12 +1786,16 @@ async function onBatchDelete() {
           : "所选日期没有日记，未做任何改动"
       );
     } else {
-      toast(
-        `已删除 ${deleted} 天日记${missingNote}（剩余 ${remaining} 天）`,
-        4500
-      );
+      const retention = r.trash_retention_days;
+      let recovery = "";
+      if (Number.isInteger(retention) && retention > 0) {
+        recovery = `。日记主人可在 ${retention} 天内私聊发送 /恢复日记 找回。`;
+      } else if (retention === 0) {
+        recovery = "。回收站已关闭，本次为永久删除。";
+      }
+      toast(`已删除 ${deleted} 天日记${missingNote}（剩余 ${remaining} 天）${recovery}`, 4500);
     }
-    // 与「⟳ 刷新」同一顺序：先刷新用户列表（可能换人 / 用户整体消失），
+    // 与「更多 → 刷新」同一顺序：先刷新用户列表（可能换人 / 用户整体消失），
     // 再按刷新后的 currentKey 拉目录；全部删光时 loadUsers 已切到空状态。
     // 失败提示在 refreshAll 内部给出，不会把删除成功的文案覆盖成「已刷新」。
     await refreshAll({ announce: false });
@@ -1822,7 +1969,7 @@ async function doExport(mode) {
       return;
     }
   }
-  toast("导出失败：身份校验没有通过，请点「⟳ 刷新」后重试", 5000);
+  toast("导出失败：身份校验没有通过，请点「更多 → 刷新」后重试", 5000);
 }
 
 /* 迁移包上传上限：与后端 ``upload.save(tmp, max_bytes=32MB)`` 对齐。
@@ -1856,7 +2003,7 @@ async function doImport(file) {
       await loadUsers();
       if (currentKey) await loadDays();
     } catch (e2) {
-      toast(e2.message || "导入成功，但刷新列表失败，请点「⟳ 刷新」重试", 5000);
+      toast(e2.message || "导入成功，但刷新列表失败，请点「更多 → 刷新」重试", 5000);
     }
   } catch (e) {
     const msg = e.message || "";
@@ -1864,7 +2011,7 @@ async function doImport(file) {
     // 直接报 timeout 会让用户反复重试，而重复导入会被后端拒绝。
     if (/timeout/i.test(msg)) {
       toast(
-        "导入请求超时：后台可能已经导入完成，请先点「⟳ 刷新」确认，确认没有再重试",
+        "导入请求超时：后台可能已经导入完成，请先点「更多 → 刷新」确认，确认没有再重试",
         7000
       );
       return;
@@ -1883,6 +2030,21 @@ let searchOffset = 0;
 let searchTotal = 0;
 let activeTool = null;
 let materialsLoaded = false;
+let searchRequest = 0;
+let materialRequest = 0;
+
+function resetToolResults() {
+  searchRequest += 1;
+  materialRequest += 1;
+  searchOffset = 0;
+  searchTotal = 0;
+  materialsLoaded = false;
+  $("searchResults").replaceChildren();
+  $("searchStatus").textContent = "";
+  $("btnSearchMore").hidden = true;
+  $("materialResults").replaceChildren();
+  closeTools(false);
+}
 
 function syncToolButtons() {
   $("btnSearch").setAttribute("aria-expanded", String(activeTool === "search"));
@@ -1897,12 +2059,14 @@ function closeTools(restoreFocus = true) {
   activeTool = null;
   syncToolButtons();
   if (restoreFocus && previous) {
-    $(previous === "search" ? "btnSearch" : "btnMaterials").focus();
+    $(previous === "search" ? "btnSearch" : "btnMore").focus();
   }
 }
 
 function openTools(kind) {
   if (!["search", "materials"].includes(kind)) return;
+  closeMenus();
+  closeToc();
   if (activeTool === kind) {
     closeTools();
     return;
@@ -1913,7 +2077,6 @@ function openTools(kind) {
   $("materialTools").hidden = kind !== "materials";
   syncToolButtons();
   if (kind === "materials" && !materialsLoaded) {
-    materialsLoaded = true;
     void loadMaterials();
   }
   $(kind === "search" ? "searchQuery" : "materialStatus").focus();
@@ -1921,6 +2084,7 @@ function openTools(kind) {
 
 async function runSearch(reset = true) {
   if (!currentKey) return;
+  const request = ++searchRequest;
   if (reset) searchOffset = 0;
   const params = {
     q: $("searchQuery").value.trim(), day: $("searchDay").value,
@@ -1934,40 +2098,49 @@ async function runSearch(reset = true) {
       reason: "搜索日记需要查看密码，请输入。",
     });
     if (r === null) return;
+    if (request !== searchRequest) return;
     searchTotal = r.total || 0;
     if (reset) $("searchResults").innerHTML = "";
     const html = (r.results || []).map((item) => {
       const evidenceType = escapeAttr(item.evidence_type || "unknown");
       const sourceNote = item.source_status === "partial" ? " · 来源未完整匹配" :
         (item.source_status === "tampered" ? " · 来源侧车验签失败" : "");
-      return `<article class="evidence-card"><button class="evidence-day" data-day="${escapeAttr(item.day)}">${escapeHtml(item.day)} · ${escapeHtml(item.source)} · ${escapeHtml(item.scope)}</button>` +
+      return `<article class="evidence-card"><p>${escapeHtml(item.snippet)}</p><button class="evidence-day" data-day="${escapeAttr(item.day)}">${escapeHtml(item.day)} · ${escapeHtml(item.source)} · ${escapeHtml(item.scope)}</button>` +
         `<div class="evidence-mode"><span class="evidence-badge evidence-${evidenceType}">${escapeHtml(item.evidence_label || "未分级（旧记录）")}</span>${item.has_explicit ? '<span class="evidence-explicit">显式交代</span>' : ""} · ${escapeHtml(item.mode)}${item.has_annotations ? " · 有批注" : ""}${item.has_images ? " · 有插图" : ""}${sourceNote}</div>` +
-        `<p>${escapeHtml(item.snippet)}</p><small>${escapeHtml(item.entry)}</small></article>`;
+        `<small>${escapeHtml(item.entry)}</small></article>`;
     }).join("");
     $("searchResults").insertAdjacentHTML("beforeend", html);
-    $("searchStatus").textContent = `共 ${searchTotal} 条证据${r.tampered ? "；部分篡改条目已跳过，来源异常标为未分级" : ""}。无命中不代表没有相关记忆。`;
+    $("searchStatus").textContent = `共 ${searchTotal} 条证据${r.tampered ? "；部分篡改条目已跳过，来源异常标为未分级" : ""}。`;
     searchOffset = r.next_offset === null || r.next_offset === undefined ? searchTotal : r.next_offset;
     $("btnSearchMore").hidden = searchOffset >= searchTotal;
   } catch (e) {
+    if (request !== searchRequest) return;
     $("searchStatus").textContent = `搜索失败：${e.message || e}`;
   }
 }
 
 async function loadMaterials() {
   if (!currentKey) return;
+  const request = ++materialRequest;
   try {
     const r = await gatedGet(`materials/${currentKey}`, {
       status: $("materialStatus").value, ...authParams(),
     }, { reason: "查看待吸收素材需要查看密码，请输入。" });
     if (r === null) return;
+    if (request !== materialRequest) return;
+    materialsLoaded = true;
+    const labels = $("materialStatus").options;
+    const statuses = new Map(Array.from(labels, (option) => [option.value, option.textContent]));
     $("materialResults").innerHTML = (r.items || []).map((item) =>
-      `<article class="evidence-card"><div>${escapeHtml(item.source)} · ${escapeHtml(item.scope)} · ${escapeHtml(item.status)}</div>` +
+      `<article class="evidence-card"><div>${escapeHtml(item.source)} · ${escapeHtml(item.scope)} · ${escapeHtml(statuses.get(item.status) || item.status)}</div>` +
       `<small>${escapeHtml(item.submitted_at)} · ${escapeHtml(item.id)}</small><p>${escapeHtml(item.text || "（正文已过期清除）")}</p>` +
       `<small>${escapeHtml(item.reason || "")}${item.absorbed_entry ? " · " + escapeHtml(item.absorbed_entry) : ""}</small>` +
       (["pending", "deferred"].includes(item.status) ? ` <button class="ctl material-action" data-id="${escapeAttr(item.id)}" data-action="discard">明确丢弃</button>` : "") +
       (item.status === "deferred" ? ` <button class="ctl material-action" data-id="${escapeAttr(item.id)}" data-action="retry">重试</button>` : "") + `</article>`
     ).join("") || "<p>当前筛选下没有素材。</p>";
   } catch (e) {
+    if (request !== materialRequest) return;
+    materialsLoaded = false;
     $("materialResults").textContent = `素材读取失败：${e.message || e}`;
   }
 }
@@ -1975,32 +2148,29 @@ async function loadMaterials() {
 await loadPrefs();
 await loadImageData("paper");
 await loadImageData("backdrop");
-$("btnPaper").addEventListener("click", (e) => {
-  e.stopPropagation();
-  const menu = $("paperMenu");
-  const willOpen = menu.hidden;
-  closeMenus();
-  menu.hidden = !willOpen;
-});
-$("btnBackdrop").addEventListener("click", (e) => {
-  e.stopPropagation();
-  const menu = $("backdropMenu");
-  const willOpen = menu.hidden;
-  closeMenus();
-  menu.hidden = !willOpen;
-});
-document.addEventListener("click", (e) => {
-  if (!e.target.closest(".paper-ctl")) closeMenus();
-});
+for (const button of document.querySelectorAll("#topbar [data-disclosure]")) {
+  button.addEventListener("click", () => {
+    const open = button.getAttribute("aria-expanded") === "false";
+    closeMenus(button);
+    if (open) setDisclosure(button, true);
+  });
+}
+for (const event of ["click", "focusin"]) {
+  document.addEventListener(event, (e) => {
+    if (!e.target.closest(".toolbar-group")) closeMenus();
+  });
+}
 /* 抽屉点外部收起：抽屉自身和「☰ 目录」按钮的点击不算外部 */
 $("btnToc").addEventListener("click", (e) => {
   e.stopPropagation();
+  closeMenus();
+  closeTools(false);
   toggleToc();
 });
 document.addEventListener("click", (e) => {
   const toc = $("pageLeft");
   if (!toc.classList.contains("toc-open")) return;
-  if (e.target.closest(".page-left") || e.target.closest("#btnToc")) return;
+  if (e.target.closest(".page-left, #btnToc, #dialogMask")) return;
   closeToc();
 });
 for (const item of document.querySelectorAll(".paper-item[data-kind]")) {
@@ -2023,36 +2193,28 @@ $("backdropInput").addEventListener("change", async (e) => {
 });
 $("userSelect").addEventListener("change", async (e) => {
   currentKey = e.target.value;
-  materialsLoaded = false;
-  closeTools(false);
-  $("searchResults").innerHTML = "";
-  $("searchStatus").textContent = "";
-  searchOffset = 0;
-  searchTotal = 0;
+  syncBookPicker();
+  resetToolResults();
   // 切用户：loadDays 内部会先换代次（navToken）并清空旧目录/正文，在途的
   // 翻页结果会被丢弃，不会出现「目录是新用户、正文是旧用户」的错位页面。
   await loadDays();
 });
 $("btnRefresh").addEventListener("click", async () => {
   // 全部成功后才 toast「已刷新」；失败提示由 refreshAll 内部按后端 message 给出
+  closeMenus(null, true);
   await refreshAll({ announce: true });
 });
 $("btnBatchDelete").addEventListener("click", onBatchDelete);
-$("btnExport").addEventListener("click", (e) => {
-  e.stopPropagation();
-  if ($("btnExport").disabled) return;
-  const menu = $("exportMenu");
-  const willOpen = menu.hidden;
-  closeMenus();
-  menu.hidden = !willOpen;
-});
 for (const item of document.querySelectorAll("#exportMenu .paper-item")) {
   item.addEventListener("click", () => {
-    closeMenus();
+    closeMenus(null, true);
     doExport(item.dataset.export);
   });
 }
-$("btnImport").addEventListener("click", () => $("fileInput").click());
+$("btnImport").addEventListener("click", () => {
+  closeMenus(null, true);
+  $("fileInput").click();
+});
 $("fileInput").addEventListener("change", async (e) => {
   await doImport(e.target.files[0]);
   e.target.value = "";
@@ -2075,9 +2237,24 @@ document.addEventListener("keydown", (e) => {
     }
     return; // 对话框打开时不响应翻页快捷键
   }
+  if (e.key === "Escape") {
+    const open = document.querySelectorAll('#topbar [data-disclosure][aria-expanded="true"]');
+    if (open.length) {
+      const trigger = open[open.length - 1];
+      setDisclosure(trigger, false);
+      trigger.focus();
+      e.preventDefault();
+      return;
+    }
+  }
   if (e.key === "Escape" && activeTool) {
     e.preventDefault();
     closeTools();
+    return;
+  }
+  if (e.key === "Escape" && $("pageLeft").classList.contains("toc-open")) {
+    e.preventDefault();
+    closeToc();
     return;
   }
   // 焦点在表单控件里时，方向键属于控件本身：在「选择用户」下拉框上按 ←/→
@@ -2086,32 +2263,33 @@ document.addEventListener("keydown", (e) => {
   if (
     target &&
     target.closest &&
-    target.closest("select, input, textarea, [contenteditable]")
+    (target.closest("select, input, textarea, [contenteditable]") ||
+      target.closest("#topbar, #toolsPanel"))
   ) {
     return;
   }
   if (e.key === "ArrowLeft") navigateDay(-1);
   if (e.key === "ArrowRight") navigateDay(1);
-  // 抽屉开着时优先用 Escape 关抽屉，不触发上面的对话框分支（对话框开着已提前 return）
-  if (e.key === "Escape") closeToc();
 });
-$("btnLock").addEventListener("click", onLockClick);
+$("btnLock").addEventListener("click", () => {
+  closeMenus(null, true);
+  void onLockClick();
+});
 
-/* 页边批注：点按切换卡片（触屏没有 hover）、键盘可操作；卡片是 fixed
- * 悬浮层，滚动阅读栏 / 改窗口大小后按角标新位置重新钉一次。 */
-$("diaryBody").addEventListener("click", onAnnBadgeClick);
-$("diaryBody").addEventListener("keydown", onAnnBadgeKeydown);
-const annPageInner = $("pageInner");
-if (annPageInner) {
-  annPageInner.addEventListener("scroll", repositionActiveAnnCard, {
-    passive: true,
-  });
-}
-let annResizeTimer = null;
-window.addEventListener("resize", () => {
-  clearTimeout(annResizeTimer);
-  annResizeTimer = setTimeout(repositionActiveAnnCard, 120);
+/* 宽屏批注随原句排在页边，窄屏弹层随角标滚动。 */
+document.addEventListener("click", onAnnBadgeClick);
+document.addEventListener("keydown", onAnnBadgeKeydown);
+annWide.addEventListener("change", () => {
+  closeAnnCards();
+  for (const mark of document.querySelectorAll(".ann-mark")) {
+    mark.querySelector(".ann-card").removeAttribute("style");
+    mark.querySelector(".ann-badge").setAttribute("aria-expanded", String(annWide.matches));
+  }
 });
+$("pageInner").addEventListener("scroll", repositionActiveAnnCard, { passive: true });
+const annResizeObserver = new ResizeObserver(repositionActiveAnnCard);
+annResizeObserver.observe($("pageInner"));
+annResizeObserver.observe($("diaryBody"));
 $("btnSearch").addEventListener("click", () => openTools("search"));
 $("btnMaterials").addEventListener("click", () => openTools("materials"));
 $("btnRunSearch").addEventListener("click", () => runSearch(true));
@@ -2123,8 +2301,12 @@ $("searchResults").addEventListener("click", async (event) => {
   const button = event.target.closest(".evidence-day");
   if (!button) return;
   const index = days.findIndex((item) => item.day === button.dataset.day);
-  if (index >= 0) await showDay(index);
+  if (index >= 0) {
+    closeTools();
+    await showDay(index);
+  }
 });
+$("btnCloseMaterials").addEventListener("click", () => closeTools());
 $("btnLoadMaterials").addEventListener("click", loadMaterials);
 $("materialStatus").addEventListener("change", loadMaterials);
 $("materialResults").addEventListener("click", async (event) => {

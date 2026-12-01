@@ -1,6 +1,6 @@
-"""真实 Edge/CDP 回归：工具折叠、四组主题、刷新持久化与保存失败。
+"""Chromium / Edge 阅读页回归，使用隔离的浏览器配置和模拟插件数据。
 
-运行（需要 Windows Edge 与 AstrBot 环境中的 aiohttp）：
+运行（需要 Chromium 或 Edge，以及 AstrBot 环境中的 aiohttp）：
     <带 AstrBot 依赖的 python> tests/browser_webui_v070.py
 本脚本由 tests/run.py 之外的显式入口运行，不依赖 pytest。
 """
@@ -24,9 +24,10 @@ import aiohttp
 
 ROOT = Path(__file__).resolve().parents[1]
 VIEW = ROOT / "views" / "diary-book"
-EDGE_CANDIDATES = (
+BROWSER_CANDIDATES = (
     Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
     Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+    *(Path(path) for name in ("chromium", "google-chrome", "msedge") if (path := shutil.which(name))),
 )
 
 MOCK = r"""
@@ -35,6 +36,9 @@ window.__saveBodies = [];
 window.__materialLoads = 0;
 window.__searchParams = null;
 window.__failSave = false;
+const removedDays = new Set();
+window.__trashDays = 7;
+window.__deleteError = "";
 window.AstrBotPluginView = {
   ready: async () => {},
   apiGet: async (endpoint, params = {}) => {
@@ -42,9 +46,28 @@ window.AstrBotPluginView = {
       const fallback = {font_size: 16, font_family: "kai", paper: "default", backdrop: "default", paper_theme: "warm"};
       return {prefs: JSON.parse(localStorage.getItem("diaryTestPrefs") || JSON.stringify(fallback)), brand: "测试"};
     }
-    if (endpoint === "users") return {users: [{file_key: "0123456789abcdef", nickname: "阿罗", owner: "10001", owner_known: true, protected: false, day_count: 1, latest: "2026-11-07", size: 100}]};
-    if (endpoint.startsWith("days/")) return {days: [{day: "20261107", label: "2026-11-07"}]};
-    if (endpoint.startsWith("day/")) return {tampered: false, label: "2026-11-07", content: "今天讨论发布"};
+    if (endpoint === "users") return {users: [
+      {file_key: "0123456789abcdef", nickname: "阿罗", owner: "10001", owner_known: true, protected: false, day_count: 3, latest: "2026-11-28", size: 100},
+      {file_key: "fedcba9876543210", nickname: "阿罗", owner: "10001::p::~sample", account: "10001", persona: "阿 栀", owner_known: true, protected: false, day_count: 0, size: 100}
+    ]};
+    if (endpoint === "days/fedcba9876543210") return {days: []};
+    if (endpoint.startsWith("days/")) return {days: [
+      {day: "20261029", label: "2026-10-29"},
+      {day: "20261107", label: "2026-11-07"},
+      {day: "20261128", label: "2026-11-28"}
+    ].filter(entry => !removedDays.has(entry.day))};
+    if (endpoint.startsWith("day/")) {
+      if (!endpoint.endsWith("/20261128")) return {content: "没有批注的旧日记。"};
+      return {
+        content: "书在第二层，靠窗那一头。\n\n就把书再翻出来。\n![绿皮书](images/book.png)",
+        annotations: [
+          {id: "note-1", anchor: "书在第二层", note: "下回找颜色，记得先去书架。".repeat(80)},
+          {id: "note-2", anchor: "就把书再翻出来", note: "找到了。"}
+        ]
+      };
+    }
+    if (endpoint.endsWith("/book.png")) return {found: true, mime: "image/png",
+      image: "iVBORw0KGgoAAAANSUhEUgAAAAQAAAABCAIAAAB2XpiaAAAADUlEQVR4nGNomNAARwAorQZBRnmpvwAAAABJRU5ErkJggg=="};
     if (endpoint.startsWith("materials/")) { window.__materialLoads += 1; return {items: [], status: "missing"}; }
     if (endpoint.startsWith("search/")) {
       window.__searchParams = JSON.parse(JSON.stringify(params));
@@ -53,6 +76,13 @@ window.AstrBotPluginView = {
     return {found: false};
   },
   apiPost: async (endpoint, body) => {
+    if (endpoint === "delete_days") {
+      if (window.__deleteError) throw new Error(window.__deleteError);
+      const present = body.days.filter(day => !removedDays.has(day));
+      present.forEach(day => removedDays.add(day));
+      return {deleted: present.length, remaining: 3 - removedDays.size,
+        missing: body.days.length - present.length, trash_retention_days: window.__trashDays};
+    }
     if (endpoint === "prefs/save") {
       window.__saveBodies.push(JSON.parse(JSON.stringify(body)));
       if (window.__failSave) throw new Error("模拟保存失败");
@@ -96,27 +126,50 @@ async def evaluate(ws, counter, expression):
     return result.get("result", {}).get("value")
 
 
-async def wait_ready(ws, counter):
+async def wait_for(ws, counter, expression):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
-        ready = await evaluate(
-            ws,
-            counter,
-            "Boolean(document.querySelector('#book') && document.documentElement.dataset.paperTheme)",
-        )
-        if ready:
+        if await evaluate(ws, counter, expression):
             return
         await asyncio.sleep(0.1)
-    raise AssertionError("页面初始化超时")
+    raise AssertionError(f"等待页面状态超时：{expression}")
+
+
+async def wait_ready(ws, counter):
+    await wait_for(ws, counter, "document.querySelector('#diaryBody .ann-badge') && !!document.documentElement.dataset.paperTheme")
+
+
+async def click(ws, counter, selector, *, touch=False):
+    point = await evaluate(ws, counter, f"""(async function(){{
+      const el = document.querySelector({json.dumps(selector)});
+      if (!el) throw Error('找不到 ' + {json.dumps(selector)});
+      el.scrollIntoView({{block: 'nearest'}});
+      await new Promise(requestAnimationFrame);
+      const rect = el.getBoundingClientRect();
+      const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+      const hit = document.elementFromPoint(x, y);
+      if (!rect.width || !rect.height || !el.contains(hit)) throw Error('无法点击 ' + {json.dumps(selector)});
+      return {{x,y}};
+    }})()""")
+    if touch:
+        await call(ws, counter, "Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [point]})
+        await call(ws, counter, "Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        return
+    await call(ws, counter, "Input.dispatchMouseEvent", {"type": "mouseMoved", **point})
+    for event in ("mousePressed", "mouseReleased"):
+        await call(ws, counter, "Input.dispatchMouseEvent",
+                   {"type": event, **point, "button": "left", "clickCount": 1})
 
 
 async def select_theme(ws, counter, theme):
+    if not await evaluate(ws, counter, "btnPaper.getClientRects().length > 0"):
+        await click(ws, counter, "#btnSettings")
+    await click(ws, counter, "#btnPaper")
+    await click(ws, counter, f'.theme-item[data-paper-theme="{theme}"]')
     return await evaluate(
         ws,
         counter,
         f"""(function(){{
-          document.getElementById('btnPaper').click();
-          document.querySelector('.theme-item[data-paper-theme="{theme}"]').click();
           const root = document.documentElement;
           const style = getComputedStyle(root);
           function lum(hex) {{
@@ -142,10 +195,88 @@ async def select_theme(ws, counter, theme):
     )
 
 
+async def check_desktop_reader(ws, counter):
+    await wait_for(ws, counter, """
+      document.querySelectorAll('.month-heading').length === 2 &&
+      document.querySelector('.ann-card').getBoundingClientRect().width > 0 &&
+      !!document.querySelector('figure.img-loaded.landscape img')
+    """)
+    layout = await evaluate(ws, counter, """(() => {
+      const rect = el => el.getBoundingClientRect();
+      const [card, second] = [...document.querySelectorAll('.ann-card')].map(rect);
+      const body = rect(diaryBody);
+      return {headings: [...document.querySelectorAll('.month-heading')].map(el => el.textContent),
+        directory: rect(pageLeft).width, sheet: rect(pageRight).width,
+        noteInMargin: card.x >= body.right - 1 && card.right <= rect(pageRight).right + 1,
+        separateNotes: card.bottom <= second.top + 1,
+        checksHidden: !document.querySelector('.day-check').getClientRects().length};
+    })()""")
+    assert "11" in layout["headings"][0] and "10" in layout["headings"][1], layout
+    assert 0 < layout["directory"] < layout["sheet"] / 2, layout
+    assert layout["noteInMargin"] and layout["separateNotes"] and layout["checksHidden"], layout
+    assert await evaluate(ws, counter, "btnNext.disabled && !btnPrev.disabled")
+    await click(ws, counter, "#btnPrev")
+    await wait_for(ws, counter, "diaryBody.textContent.includes('没有批注的旧日记')")
+    centered = await evaluate(ws, counter, """(() => {
+      const text = diaryBody.getBoundingClientRect(), page = pageRight.getBoundingClientRect();
+      return Math.abs((text.left + text.right) - (page.left + page.right)) < 25;
+    })()""")
+    assert centered, "无批注的日记应在正文页居中"
+    await click(ws, counter, "#btnNext")
+    await wait_ready(ws, counter)
+
+
+async def check_mobile_reader(ws, counter):
+    await click(ws, counter, "#btnToc")
+    await click(ws, counter, "#btnSelectDays")
+    await click(ws, counter, ".day-check")
+    assert await evaluate(ws, counter, "!btnBatchDelete.disabled && !!document.querySelector('.ann-badge')")
+    await click(ws, counter, "#btnBatchDelete")
+    assert await evaluate(ws, counter, "!dialogMask.hidden && !!dialogWarning.textContent.trim()")
+    await click(ws, counter, "#dialogCancel")
+    await click(ws, counter, "#btnSelectDays")
+    await click(ws, counter, ".day-button")
+    await wait_for(ws, counter, "btnToc.getAttribute('aria-expanded') === 'false'")
+    await click(ws, counter, ".ann-badge", touch=True)
+    await wait_for(ws, counter, "document.querySelector('.ann-card').getBoundingClientRect().width > 0")
+    fits = await evaluate(ws, counter, """(() => {
+      const card = document.querySelector('.ann-card'), box = card.getBoundingClientRect();
+      const inside = document.elementFromPoint(box.left + 5, box.bottom - 5);
+      return {within: box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight,
+        shown: card.contains(inside), scrolls: card.scrollHeight > card.clientHeight};
+    })()""")
+    assert all(fits.values()), fits
+
+
+async def check_delete_feedback(ws, counter):
+    # 留下有批注的最新一篇继续测试，删除前一篇时先模拟回收站写入失败。
+    await click(ws, counter, "#btnSelectDays")
+    await click(ws, counter, ".day-row:nth-child(2) .day-check")
+    await evaluate(ws, counter, "window.__deleteError = '回收站写入失败'")
+    await click(ws, counter, "#btnBatchDelete")
+    await click(ws, counter, "#dialogOk")
+    await wait_for(ws, counter, "toast.textContent.includes('回收站写入失败') && !btnBatchDelete.disabled")
+    assert await evaluate(ws, counter, "document.querySelectorAll('.day-check:checked').length === 1")
+    await evaluate(ws, counter, "window.__deleteError = ''")
+    await click(ws, counter, "#btnBatchDelete")
+    await click(ws, counter, "#dialogOk")
+    await wait_for(ws, counter, """
+      toast.textContent.includes('7 天内私聊发送 /恢复日记') && document.querySelectorAll('.day-row').length === 2
+    """)
+    await click(ws, counter, "#btnSelectDays")
+    await click(ws, counter, ".month-group:last-child .day-check")
+    await evaluate(ws, counter, "window.__trashDays = 0")
+    await click(ws, counter, "#btnBatchDelete")
+    await click(ws, counter, "#dialogOk")
+    await wait_for(ws, counter, """
+      toast.textContent.includes('本次为永久删除') && document.querySelectorAll('.day-row').length === 1
+    """)
+
+
 async def run_browser_test():
-    edge = next((path for path in EDGE_CANDIDATES if path.is_file()), None)
-    if edge is None:
-        raise RuntimeError("未找到 Microsoft Edge，无法运行真实浏览器回归")
+    browser = next((path for path in BROWSER_CANDIDATES if path.is_file()), None)
+    if browser is None:
+        raise RuntimeError("请安装 Chromium 或 Edge 后运行浏览器回归")
     tmp = Path(tempfile.mkdtemp(prefix="memory_diary_webui_browser_"))
     webroot = tmp / "www"
     shutil.copytree(VIEW, webroot)
@@ -161,10 +292,10 @@ async def run_browser_test():
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
     port = free_port()
-    profile = tmp / "edge-profile"
+    profile = tmp / "browser-profile"
     proc = subprocess.Popen(
         [
-            str(edge), "--headless=new", "--disable-gpu", "--no-first-run",
+            str(browser), "--headless=new", "--disable-gpu", "--no-first-run",
             f"--user-data-dir={profile}", f"--remote-debugging-port={port}", "about:blank",
         ],
         stdout=subprocess.DEVNULL,
@@ -184,7 +315,7 @@ async def run_browser_test():
                     pass
                 await asyncio.sleep(0.2)
             if not targets:
-                raise RuntimeError("Edge CDP 启动超时")
+                raise RuntimeError("浏览器 CDP 启动超时")
             page = next(target for target in targets if target.get("type") == "page")
             async with session.ws_connect(page["webSocketDebuggerUrl"], max_msg_size=0) as ws:
                 counter = [0]
@@ -197,6 +328,8 @@ async def run_browser_test():
                 url = f"http://127.0.0.1:{server.server_address[1]}/index.html"
                 await call(ws, counter, "Page.navigate", {"url": url})
                 await wait_ready(ws, counter)
+                await check_desktop_reader(ws, counter)
+                await check_delete_feedback(ws, counter)
 
                 state = await evaluate(ws, counter, """(function(){
                   document.getElementById('btnSearch').click();
@@ -205,6 +338,7 @@ async def run_browser_test():
                     aria: btnSearch.getAttribute('aria-expanded'), focus: document.activeElement.id};
                 })()""")
                 assert state == {"panel": True, "search": True, "materials": False, "aria": "true", "focus": "searchQuery"}
+                await click(ws, counter, "#searchFilters > summary")
                 evidence = await evaluate(ws, counter, """(async function(){
                   searchQuery.value = '翻出来'; searchEvidenceType.value = 'all'; btnRunSearch.click();
                   await new Promise(resolve => setTimeout(resolve, 100));
@@ -226,16 +360,21 @@ async def run_browser_test():
                 })()""")
                 assert state == {"panel": True, "search": True, "materials": True, "aria": "false", "focus": "btnSearch", "height": 0}
 
+                await click(ws, counter, "#btnSearch")
+                await click(ws, counter, "#btnMore")
+                await click(ws, counter, "#btnMaterials")
                 state = await evaluate(ws, counter, """(async function(){
-                  btnSearch.click(); btnMaterials.click();
                   await new Promise(resolve => setTimeout(resolve, 100));
                   return {search: !searchTools.hidden, materials: !materialTools.hidden,
                     searchAria: btnSearch.getAttribute('aria-expanded'),
                     materialsAria: btnMaterials.getAttribute('aria-expanded'), loads: __materialLoads};
                 })()""")
                 assert state == {"search": False, "materials": True, "searchAria": "false", "materialsAria": "true", "loads": 1}
+                await click(ws, counter, "#btnCloseMaterials")
+                assert await evaluate(ws, counter, "toolsPanel.hidden && document.activeElement === btnMore")
+                await click(ws, counter, "#btnMore")
+                await click(ws, counter, "#btnMaterials")
                 state = await evaluate(ws, counter, """(async function(){
-                  btnMaterials.click(); btnMaterials.click();
                   await new Promise(resolve => setTimeout(resolve, 100));
                   return {panel: toolsPanel.hidden, loads: __materialLoads};
                 })()""")
@@ -285,9 +424,9 @@ async def run_browser_test():
                     )
                     assert restored == {"theme": "classic", "paper": classic["paper"]}
 
+                await evaluate(ws, counter, "window.__failSave = true")
+                await select_theme(ws, counter, "warm")
                 failure = await evaluate(ws, counter, """(async function(){
-                  window.__failSave = true;
-                  btnPaper.click(); document.querySelector('.theme-item[data-paper-theme="warm"]').click();
                   await new Promise(resolve => setTimeout(resolve, 700));
                   return {text: toast.textContent, visible: !toast.hidden,
                     theme: document.documentElement.dataset.paperTheme,
@@ -312,6 +451,8 @@ async def run_browser_test():
                     ws, counter, "Emulation.setDeviceMetricsOverride",
                     {"width": 375, "height": 800, "deviceScaleFactor": 1, "mobile": False},
                 )
+                await call(ws, counter, "Emulation.setTouchEmulationEnabled", {"enabled": True})
+                await check_mobile_reader(ws, counter)
                 narrow = await evaluate(ws, counter, """(async function(){
                   if (!toolsPanel.hidden) {
                     if (!searchTools.hidden) btnSearch.click(); else btnMaterials.click();
@@ -319,7 +460,9 @@ async def run_browser_test():
                   const collapsed = {scrollWidth: document.documentElement.scrollWidth,
                     panelDisplay: getComputedStyle(toolsPanel).display,
                     panelHeight: toolsPanel.getBoundingClientRect().height};
-                  btnSearch.click(); btnRunSearch.click();
+                  btnSearch.click();
+                  if (!searchFilters.open) searchFilters.querySelector('summary').click();
+                  btnRunSearch.click();
                   await new Promise(resolve => setTimeout(resolve, 100));
                   const card = document.querySelector('.evidence-card');
                   return {width: innerWidth, collapsed: collapsed,
@@ -332,7 +475,22 @@ async def run_browser_test():
                 assert narrow["collapsed"]["panelDisplay"] == "none" and narrow["collapsed"]["panelHeight"] == 0
                 assert narrow["openScrollWidth"] <= narrow["width"] and narrow["panelHeight"] > 0
                 assert narrow["filterWidth"] > 0 and narrow["cardWidth"] > 0
+                labels = await evaluate(ws, counter, "Array.from(userSelect.options, o => o.textContent)")
+                assert "人格「阿 栀」" in labels[1] and "QQ 10001" in labels[1]
+                assert all("::p::" not in label for label in labels)
+                await evaluate(ws, counter, "userSelect.focus()")
+                for event in ("keyDown", "keyUp"):
+                    await call(ws, counter, "Input.dispatchKeyEvent", {
+                        "type": event, "key": "ArrowDown", "code": "ArrowDown", "windowsVirtualKeyCode": 40,
+                    })
+                await wait_for(ws, counter, "diaryBody.textContent.includes('没有日记')")
+                assert await evaluate(ws, counter, """
+                  !dayList.childElementCount && !searchResults.childElementCount &&
+                  navbar.hidden && toolsPanel.hidden && btnToc.disabled
+                """)
                 print(json.dumps({
+                    "desktop_reader": "passed",
+                    "mobile_reader": "passed",
                     "fold": "passed",
                     "themes": all_styles,
                     "save_failure": "passed",

@@ -33,14 +33,12 @@ def test_warm_theme_is_default_classic_optional_and_aa_readable():
     css = (view / "style.css").read_text(encoding="utf-8")
     html = (view / "index.html").read_text(encoding="utf-8")
     js = (view / "app.js").read_text(encoding="utf-8")
-    assert '--paper: #fffdf8' in css
+    assert re.search(r':root,\s*:root\[data-paper-theme="warm"\]\s*\{', css)
     assert ':root[data-paper-theme="classic"]' in css
     assert 'data-paper-theme="warm"' in html
     assert 'data-paper-theme="classic"' in html
     assert 'void setPaperTheme(item.dataset.paperTheme)' in js
     assert 'savePrefs()' in js
-    for ink in ("#403a33", "#6f685e", "#925240"):
-        assert _contrast(ink, "#fffdf8") >= 4.5
 
 
 def test_five_minute_tutorial_is_in_full_and_packaged_guides():
@@ -102,8 +100,9 @@ def test_tool_panel_has_complete_collapse_focus_and_accessibility_contract():
         'if (activeTool === kind)', 'e.key === "Escape" && activeTool',
     ):
         assert marker in js, marker
-    assert 'id="btnSearch" class="ctl" aria-expanded="false" aria-controls="searchTools"' in html
-    assert 'id="btnMaterials" class="ctl" aria-expanded="false" aria-controls="materialTools"' in html
+    for trigger, panel in (("btnSearch", "searchTools"), ("btnMaterials", "materialTools")):
+        button = re.search(rf'<button\b[^>]*\bid="{trigger}"[^>]*>', html).group()
+        assert 'aria-expanded="false"' in button and f'aria-controls="{panel}"' in button
     assert re.search(
         r"\.tools-panel\[hidden\],\s*#searchTools\[hidden\],\s*#materialTools\[hidden\]\s*"
         r"\{\s*display:\s*none;\s*\}", css
@@ -123,12 +122,10 @@ def test_theme_setter_save_failure_and_four_combo_contrast_contract():
     assert ":root[data-theme=\"dark\"][data-paper-theme=\"warm\"]" in css
     assert ":root[data-theme=\"dark\"][data-paper-theme=\"classic\"]" in css
     assert ":not([data-theme=\"dark\"])" not in css
-    combinations = {
-        "light-warm": ("#fffdf8", "#403a33", "#6f685e", "#925240"),
-        "light-classic": ("#fbf6e9", "#4a3f2f", "#74644b", "#a8523f"),
-        "dark-warm": ("#2e2a23", "#ddd2ba", "#b9ac90", "#e49a82"),
-        "dark-classic": ("#3a2f1f", "#f0dfb8", "#c7b68c", "#e9a06f"),
-    }
-    for name, (paper, ink, soft, accent) in combinations.items():
-        for label, color in (("正文", ink), ("次级", soft), ("强调", accent)):
-            assert _contrast(paper, color) >= 4.5, f"{name} {label} 对比度不足"
+    for mode in ("", '[data-theme="dark"]'):
+        for theme in ("warm", "classic"):
+            selector = f':root{mode}[data-paper-theme="{theme}"]'
+            block = re.search(re.escape(selector) + r'\s*\{([^}]+)\}', css).group(1)
+            colors = dict(re.findall(r'--([\w-]+):\s*(#[0-9a-fA-F]{6})\s*;', block))
+            for key in ("ink", "ink-soft", "accent"):
+                assert _contrast(colors["paper"], colors[key]) >= 4.5, f"{selector} {key} 对比度不足"

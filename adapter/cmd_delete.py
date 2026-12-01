@@ -111,10 +111,10 @@ class DeleteCommandsMixin:
             if pending_all["v"]:
                 if low in ("确认", "确认删除", "是", "yes", "y"):
                     # P3-9 修复：删除失败（权限/IO）必须明说，不能谎报"已删除"
-                    if self._delete_diary(sender_id):
+                    deleted, trash_days = self._delete_whole_diary(sender_id)
+                    if deleted:
                         self._op_mark(sender_id)
                         # v0.7.7 回收站：提示恢复途径（suffix 不过 _say，防转述丢失）
-                        trash_days = self._trash_retention_days()
                         hint = (
                             f"\n（{trash_days} 天内发 /恢复日记 还能找回。）"
                             if trash_days > 0
@@ -134,8 +134,8 @@ class DeleteCommandsMixin:
                     else:
                         await ev.send(
                             ev.plain_result(
-                                "📖 删除失败（文件不可写或无权限），日记未改动——"
-                                "请让管理员检查数据目录后重试。"
+                                "📖 删除失败，请检查日记包、签名密钥和数据目录权限。"
+                                "请让管理员检查后重试。"
                             )
                         )
                 else:

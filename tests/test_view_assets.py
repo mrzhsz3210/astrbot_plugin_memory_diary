@@ -109,13 +109,10 @@ def test_diary_book_view_ships_backup_all_entry():
 
 
 def test_diary_book_view_ships_batch_delete_ui():
-    """v0.6.1 第②节：目录多选 + 顶栏「批量删除」入口必须存在。
-
-    后端有了 ``delete_days`` 路由、前端却没有入口时，这个功能对用户等于不存在。
-    这里把 HTML 按钮、JS 接口调用、目录复选框与危险按钮样式一起固定下来。
-    """
+    """目录在选择模式下显示批量删除操作。"""
     html = _read("index.html")
-    assert 'id="btnBatchDelete"' in html, "顶栏缺少「批量删除」按钮"
+    directory = re.search(r'<nav\b[^>]*\bid="pageLeft"[^>]*>(.*?)</nav>', html, re.S).group(1)
+    assert 'id="btnSelectDays"' in directory and 'id="btnBatchDelete"' in directory
     assert 'id="dialogWarning"' in html, "确认框缺少醒目警告区"
     js = _read("app.js")
     assert "delete_days" in js, "缺少 delete_days 接口调用"
@@ -128,22 +125,16 @@ def test_diary_book_view_ships_batch_delete_ui():
 
 
 def test_diary_book_view_batch_delete_confirm_is_destructive_and_safe():
-    """删除不可恢复：确认框必须给出「不可恢复 + 先导出备份」的醒目提示，
-    且不能退回原生弹窗（sandbox iframe 没有 allow-modals，会被静默忽略）。
-
-    注意确认框是自定义的 confirmDialog / askConfirm，这里只查原生
-    ``window.confirm(``，不要误伤自定义实现。
-    """
+    """删除前须在页面内说明回收站开关对恢复的影响，再由用户确认。"""
     js = _read("app.js")
-    # 确认文案：天数与最新一天由模板拼出，静态检查关键词
-    assert "不可恢复" in js, "确认文案缺少「不可恢复」警告"
-    assert "导出" in js, "确认文案缺少「先导出备份」的建议"
-    assert "最新一天" in js, "确认文案未标出所选日期里最新的一天"
+    delete_flow = js.split("async function onBatchDelete()", 1)[1].split("async function ", 1)[0]
+    for message in ("最新一天", "回收站", "/恢复日记", "不可恢复", "导出"):
+        assert message in delete_flow, f"确认文案缺少 {message}"
     # 原生弹窗一律禁止（window.prompt( 已由上面的既有测试覆盖）
     assert "window.confirm(" not in js, "不能用原生 confirm（iframe 无 allow-modals）"
     assert "window.alert(" not in js, "不能用原生 alert（iframe 无 allow-modals）"
     # 提交前必须真的弹确认框，不能直接发请求
-    assert "askConfirm(" in js
+    assert delete_flow.index("askConfirm(") < delete_flow.index("deleteDaysRequest(")
 
 
 def test_diary_book_view_user_label_shows_owner_qq():

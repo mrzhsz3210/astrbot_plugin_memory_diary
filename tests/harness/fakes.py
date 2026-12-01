@@ -298,6 +298,10 @@ class FakePersonaManager:
         self.default_prompt = default_prompt
         self.by_id = dict(by_id or {})
 
+    @property
+    def personas_v3(self):
+        return [{"name": key, "prompt": prompt} for key, prompt in self.by_id.items()]
+
     async def get_persona_v3_by_id(self, persona_id: str):
         prompt = self.by_id.get(persona_id)
         if prompt is None:

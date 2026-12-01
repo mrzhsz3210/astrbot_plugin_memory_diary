@@ -762,7 +762,7 @@ async def test_web_delete_days_batch_and_cascade():
         days_resp = await _call(plugin.web_list_days, FakeWebRequest(), file_key)
 
         assert resp["status"] == 200
-        assert resp["body"] == {"deleted": 2, "remaining": 1, "missing": 0}
+        assert resp["body"] == {"deleted": 2, "remaining": 1, "missing": 0, "trash_retention_days": 30}
         assert remaining_entries == ["diaries/20261023.md"]
         assert not any("20261021" in n or "20261022" in n for n in entries), (
             "被删两天的签名/插图/批注条目必须一起消失"
@@ -780,7 +780,7 @@ async def test_web_delete_days_batch_and_cascade():
             _post({"file_key": file_key, "days": ["20261023"]}),
         )
         users = await _call(plugin.web_list_users, FakeWebRequest())
-        assert last["body"] == {"deleted": 1, "remaining": 0, "missing": 0}
+        assert last["body"] == {"deleted": 1, "remaining": 0, "missing": 0, "trash_retention_days": 30}
         assert not path.exists()
         assert users["body"] == {"users": []}
 
@@ -856,7 +856,7 @@ async def test_web_delete_days_validation_owner_and_password():
         assert bad_date["status"] == 400
         assert junk_date["status"] == 400
         assert too_many["status"] == 400
-        assert unknown_day["body"] == {"deleted": 0, "remaining": 3, "missing": 1}
+        assert unknown_day["body"] == {"deleted": 0, "remaining": 3, "missing": 1, "trash_retention_days": 0}
 
         # 查看密码闸：POST 的密码放在请求体里
         plugin._save_pref_data(
@@ -875,7 +875,7 @@ async def test_web_delete_days_validation_owner_and_password():
         })
         assert need_pw["body"] == {"need_password": True}
         assert wrong_pw["status"] == 403
-        assert right_pw["body"] == {"deleted": 1, "remaining": 2, "missing": 0}
+        assert right_pw["body"] == {"deleted": 1, "remaining": 2, "missing": 0, "trash_retention_days": 30}
 
         # 旧 zip（说明.txt 没有主人 ID）：先要 QQ 提示，验签通过才删
         path = plugin._diary_path(SENDER)
@@ -903,7 +903,7 @@ async def test_web_delete_days_validation_owner_and_password():
         })
         assert need_owner["body"] == {"need_owner": True}
         assert wrong_qq["status"] == 400
-        assert right_qq["body"] == {"deleted": 1, "remaining": 1, "missing": 0}
+        assert right_qq["body"] == {"deleted": 1, "remaining": 1, "missing": 0, "trash_retention_days": 30}
         assert plugin._load_owner_map().get(file_key) == SENDER
         # 剩下那天仍能正常验签读取
         content, tampered = plugin._load_entry(
@@ -938,7 +938,7 @@ async def test_web_delete_days_export_delete_import_round_trip():
             plugin.web_delete_days,
             _post({"file_key": file_key, "days": days}),
         )
-        assert deleted["body"] == {"deleted": 2, "remaining": 0, "missing": 0}
+        assert deleted["body"] == {"deleted": 2, "remaining": 0, "missing": 0, "trash_retention_days": 30}
         assert not plugin._diary_path(SENDER).exists()
 
         imported = await _call(

@@ -4,118 +4,144 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>记忆日记 · 日记本</title>
-    <link rel="stylesheet" href="./style.css?v=0.7.0-evidence" />
+    <link rel="stylesheet" href="./style.css?v=reading-page" />
   </head>
   <body>
     <header id="topbar">
-      <div class="brand" id="brand">📖 TA的日记本</div>
-      <!-- v0.6.1-hotfix1：窄屏下目录左页收进抽屉，靠这个按钮开合（批量删除要先在这里勾选日期） -->
-      <button id="btnToc" class="ctl toc-toggle" title="打开目录：勾选日期后可批量删除" aria-expanded="false" aria-controls="pageLeft">☰ 目录</button>
-      <select id="userSelect" class="ctl" title="选择用户"></select>
-      <button id="btnLock" class="ctl" title="给这份日记输入查看密码" hidden>🔒 密码</button>
-      <div class="spacer"></div>
-      <button id="btnFontSmaller" class="ctl" title="减小字号">A−</button>
-      <button id="btnFontLarger" class="ctl" title="增大字号">A+</button>
-      <button id="btnFontFamily" class="ctl" title="切换字体">楷体</button>
-      <div class="paper-ctl">
-        <button id="btnPaper" class="ctl" title="更换书页纸纹">纸张</button>
-        <div id="paperMenu" class="paper-menu" hidden>
-          <button data-kind="paper" data-paper="default" class="paper-item">默认纸纹</button>
-          <button data-kind="paper" data-paper="upload" class="paper-item">上传图片…</button>
-          <button data-kind="paper" data-paper="custom" class="paper-item" id="paperUseCustom" disabled>使用自定义图片</button>
-          <button data-paper-theme="warm" class="paper-item theme-item" aria-pressed="true">暖白米纸（默认）</button>
-          <button data-paper-theme="classic" class="paper-item theme-item" aria-pressed="false">经典黄底</button>
+      <button id="btnToc" class="ctl toc-toggle" aria-label="目录" title="目录" aria-expanded="false" aria-controls="pageLeft"><span aria-hidden="true">☰</span></button>
+      <label class="book-picker">
+        <span class="book-icon" aria-hidden="true"></span>
+        <span class="book-identity">
+          <span class="brand" id="brand">TA的日记本</span>
+          <span id="currentOwner" class="current-owner" hidden></span>
+        </span>
+        <span class="picker-arrow" aria-hidden="true"></span>
+        <select id="userSelect" aria-label="切换日记本" title="切换日记本" disabled></select>
+      </label>
+      <div class="toolbar-actions">
+        <button id="btnSearch" class="ctl" aria-expanded="false" aria-controls="searchTools" aria-label="搜索" title="搜索">
+          <span class="search-icon" aria-hidden="true"></span><span class="action-name">搜索</span>
+        </button>
+        <div class="toolbar-group">
+          <button id="btnSettings" class="ctl" data-disclosure aria-expanded="false" aria-controls="settingsMenu" aria-label="阅读设置" title="阅读设置">
+            <span class="settings-icon" aria-hidden="true"></span><span class="action-name">阅读设置</span>
+          </button>
+          <div id="settingsMenu" class="toolbar-menu" hidden>
+            <div class="setting-row"><span>字号</span>
+              <button id="btnFontSmaller" class="ctl" aria-label="减小字号" title="减小字号">A−</button>
+              <output id="fontSizeValue" aria-label="当前字号">16</output>
+              <button id="btnFontLarger" class="ctl" aria-label="增大字号" title="增大字号">A+</button>
+            </div>
+            <div class="setting-row"><span>字体</span><button id="btnFontFamily" class="ctl" title="切换字体">楷体</button></div>
+            <button id="btnPaper" class="menu-choice" data-disclosure aria-expanded="false" aria-controls="paperMenu">纸张</button>
+            <div id="paperMenu" class="sub-menu" hidden>
+              <button data-paper-theme="warm" class="paper-item theme-item" aria-pressed="true">暖白米纸</button>
+              <button data-paper-theme="classic" class="paper-item theme-item" aria-pressed="false">经典黄底</button>
+              <button data-kind="paper" data-paper="default" class="paper-item">默认纸纹</button>
+              <button data-kind="paper" data-paper="upload" class="paper-item">上传图片…</button>
+              <button data-kind="paper" data-paper="custom" class="paper-item" id="paperUseCustom" disabled>使用自定义图片</button>
+            </div>
+            <button id="btnBackdrop" class="menu-choice" data-disclosure aria-expanded="false" aria-controls="backdropMenu">背景板</button>
+            <div id="backdropMenu" class="sub-menu" hidden>
+              <button data-kind="backdrop" data-paper="default" class="paper-item">默认背景板</button>
+              <button data-kind="backdrop" data-paper="upload" class="paper-item">上传图片…</button>
+              <button data-kind="backdrop" data-paper="custom" class="paper-item" id="backdropUseCustom" disabled>使用自定义图片</button>
+            </div>
+          </div>
+        </div>
+        <div class="toolbar-group">
+          <button id="btnMore" class="ctl" data-disclosure aria-expanded="false" aria-controls="moreMenu" aria-label="更多" title="更多">•••</button>
+          <div id="moreMenu" class="toolbar-menu" hidden>
+            <button id="btnLock" class="ctl" hidden>查看密码</button>
+            <button id="btnMaterials" class="ctl" aria-expanded="false" aria-controls="materialTools">待吸收素材</button>
+            <button id="btnImport" class="ctl">导入日记</button>
+            <button id="btnExport" class="menu-choice" data-disclosure aria-expanded="false" aria-controls="exportMenu">导出日记</button>
+            <div id="exportMenu" class="sub-menu" hidden>
+              <button data-export="browser" class="paper-item">下载到浏览器</button>
+              <button data-export="local" class="paper-item">存到本机并打开位置</button>
+              <button data-export="backup_all" class="paper-item">备份全部日记（管理员）</button>
+              <button data-export="backup_all_local" class="paper-item">备份全部日记并打开位置（管理员）</button>
+            </div>
+            <button id="btnRefresh" class="ctl">刷新</button>
+          </div>
         </div>
       </div>
-      <div class="paper-ctl">
-        <button id="btnBackdrop" class="ctl" title="更换背景板">背景板</button>
-        <div id="backdropMenu" class="paper-menu" hidden>
-          <button data-kind="backdrop" data-paper="default" class="paper-item">默认背景板</button>
-          <button data-kind="backdrop" data-paper="upload" class="paper-item">上传图片…</button>
-          <button data-kind="backdrop" data-paper="custom" class="paper-item" id="backdropUseCustom" disabled>使用自定义图片</button>
-        </div>
-      </div>
-      <button id="btnImport" class="ctl">⬆ 导入日记</button>
-      <div class="paper-ctl">
-        <button id="btnExport" class="ctl">⬇ 导出日记</button>
-        <div id="exportMenu" class="paper-menu" hidden>
-          <button data-export="browser" class="paper-item">下载到浏览器</button>
-          <button data-export="local" class="paper-item">存到本机并打开位置</button>
-          <button data-export="backup_all" class="paper-item">备份全部日记（管理员）</button>
-          <button data-export="backup_all_local" class="paper-item">备份全部日记并打开位置（管理员）</button>
-        </div>
-      </div>
-      <button id="btnBatchDelete" class="ctl danger" title="删除目录里勾选的日期（不可恢复，建议先导出备份）" disabled>🗑 批量删除</button>
-      <button id="btnSearch" class="ctl" aria-expanded="false" aria-controls="searchTools">搜索 / 时间轴</button>
-      <button id="btnMaterials" class="ctl" aria-expanded="false" aria-controls="materialTools">待吸收素材</button>
-      <button id="btnRefresh" class="ctl">⟳ 刷新</button>
     </header>
 
-    <section id="toolsPanel" class="tools-panel" hidden>
-      <div id="searchTools">
+    <section id="toolsPanel" class="tools-panel" aria-label="日记工具" hidden>
+      <div id="searchTools" hidden>
         <div class="tool-row">
-          <input id="searchQuery" type="search" placeholder="原文关键词，多个词为 AND" />
-          <input id="searchDay" type="date" title="按日期筛选" />
-          <select id="searchEvidenceType" title="证据类型">
-            <option value="user">用户相关（默认）</option>
-            <option value="self">AI 私人随笔</option>
-            <option value="mixed">混合段落</option>
-            <option value="external">外部素材</option>
-            <option value="unknown">未分级</option>
-            <option value="all">全部</option>
-          </select>
-          <select id="searchMode"><option value="">全部模式</option><option value="full">完整</option><option value="brief">简记</option><option value="life">随笔</option><option value="external">外部</option><option value="legacy">旧格式</option></select>
-          <select id="searchOrigin"><option value="">全部来源</option><option value="private">私聊</option><option value="group">群聊</option></select>
-          <select id="searchAnnotations"><option value="">批注不限</option><option value="true">有批注</option><option value="false">无批注</option></select>
-          <select id="searchImages"><option value="">插图不限</option><option value="true">有插图</option><option value="false">无插图</option></select>
-          <button id="btnRunSearch" class="ctl">查找证据</button>
+          <input id="searchQuery" type="search" aria-label="原文关键词" placeholder="搜索原文关键词" />
+          <input id="searchDay" type="date" aria-label="按日期筛选" title="按日期筛选" />
+          <button id="btnRunSearch" class="ctl">查找</button>
         </div>
-        <div id="searchStatus" class="tool-status"></div>
+        <details id="searchFilters">
+          <summary>更多筛选</summary>
+          <div class="tool-row">
+            <label>证据类型<select id="searchEvidenceType">
+              <option value="user">用户相关（默认）</option>
+              <option value="self">AI 私人随笔</option>
+              <option value="mixed">混合段落</option>
+              <option value="external">外部素材</option>
+              <option value="unknown">未分级</option>
+              <option value="all">全部</option>
+            </select></label>
+            <label>模式<select id="searchMode"><option value="">全部模式</option><option value="full">完整</option><option value="brief">简记</option><option value="life">随笔</option><option value="external">外部</option><option value="legacy">旧格式</option></select></label>
+            <label>来源<select id="searchOrigin"><option value="">全部来源</option><option value="private">私聊</option><option value="group">群聊</option></select></label>
+            <label>批注<select id="searchAnnotations"><option value="">不限</option><option value="true">有批注</option><option value="false">无批注</option></select></label>
+            <label>插图<select id="searchImages"><option value="">不限</option><option value="true">有插图</option><option value="false">无插图</option></select></label>
+          </div>
+        </details>
+        <div id="searchStatus" class="tool-status" role="status"></div>
         <div id="searchResults" class="tool-results"></div>
         <button id="btnSearchMore" class="ctl" hidden>下一页</button>
       </div>
       <div id="materialTools" hidden>
-        <div class="tool-row"><select id="materialStatus"><option value="">全部状态</option><option value="pending">pending</option><option value="deferred">deferred</option><option value="absorbed">absorbed</option><option value="discarded">discarded</option><option value="expired">expired</option></select><button id="btnLoadMaterials" class="ctl">刷新素材</button></div>
-        <div id="materialResults" class="tool-results"></div>
+        <div class="tool-row">
+          <strong>待吸收素材</strong>
+          <select id="materialStatus" aria-label="素材状态"><option value="">全部状态</option><option value="pending">待吸收</option><option value="deferred">已暂缓</option><option value="absorbed">已吸收</option><option value="discarded">已丢弃</option><option value="expired">已过期</option></select>
+          <button id="btnLoadMaterials" class="ctl">刷新素材</button>
+          <button id="btnCloseMaterials" class="ctl">关闭</button>
+        </div>
+        <div id="materialResults" class="tool-results" aria-live="polite"></div>
       </div>
     </section>
 
     <main id="stage">
-      <div id="alertBanner" class="alert-banner" hidden></div>
+      <div id="alertBanner" class="alert-banner" role="alert" hidden></div>
       <div id="empty" class="empty" hidden>
-        <div class="empty-icon">📖</div>
+        <span class="empty-bookmark" aria-hidden="true"></span>
         <p id="emptyText">还没有人写过日记</p>
       </div>
 
       <div id="book" class="book" hidden>
-        <div class="page page-left" id="pageLeft">
+        <nav class="page page-left" id="pageLeft" aria-labelledby="tocTitle">
           <div class="page-inner">
-            <h3 class="index-title">目 录</h3>
+            <div class="toc-heading">
+              <h2 class="index-title" id="tocTitle">目录</h2>
+              <button type="button" id="btnSelectDays" class="ctl" aria-pressed="false" disabled>选择</button>
+            </div>
             <div id="ownerHint" class="owner-hint" hidden></div>
-            <ul id="dayList" class="day-list"></ul>
+            <button type="button" id="btnBatchDelete" class="ctl danger" hidden disabled>批量删除</button>
+            <div id="dayList" class="day-list"></div>
           </div>
-        </div>
-
-        <div class="spine" aria-hidden="true">
-          <span class="ring"></span><span class="ring"></span><span class="ring"></span>
-          <span class="ring"></span><span class="ring"></span><span class="ring"></span>
-          <span class="ring"></span><span class="ring"></span>
-        </div>
+        </nav>
 
         <div class="page page-right" id="pageRight">
           <div class="page-inner" id="pageInner">
-            <div id="diaryHeader" class="diary-header"></div>
-            <div id="diaryBody" class="diary-body"></div>
+            <article class="reading-sheet">
+              <header id="diaryHeader" class="diary-header"></header>
+              <div id="diaryBody" class="diary-body"></div>
+            </article>
           </div>
+          <footer id="navbar" hidden>
+            <button type="button" id="btnPrev" class="ctl" disabled>‹ 前一天</button>
+            <span id="pageInfo" aria-live="polite"></span>
+            <button type="button" id="btnNext" class="ctl" disabled>后一天 ›</button>
+          </footer>
         </div>
       </div>
     </main>
-
-    <footer id="navbar">
-      <button id="btnPrev" class="ctl">‹ 前一天</button>
-      <span id="pageInfo"></span>
-      <button id="btnNext" class="ctl">后一天 ›</button>
-    </footer>
 
     <input type="file" id="fileInput" accept=".zip,application/zip" hidden />
     <input type="file" id="paperInput" accept="image/png,image/jpeg,image/webp" hidden />
@@ -147,8 +173,8 @@
       </div>
     </div>
 
-    <div id="toast" class="toast" hidden></div>
+    <div id="toast" class="toast" role="status" hidden></div>
 
-    <script type="module" src="./app.js?v=0.7.0-evidence"></script>
+    <script type="module" src="./app.js?v=reading-page"></script>
   </body>
 </html>

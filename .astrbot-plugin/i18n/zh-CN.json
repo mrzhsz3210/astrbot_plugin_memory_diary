@@ -2,7 +2,7 @@
   "views": {
     "diary-book": {
       "title": "日记本",
-      "description": "活页日记本：翻阅每个用户写下的日记，一键导入 / 导出迁移包。"
+      "description": "按日期翻阅日记、查看页边批注，或导入和导出日记迁移包。"
     }
   },
   "config": {

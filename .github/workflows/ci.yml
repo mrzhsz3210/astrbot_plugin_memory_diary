@@ -3,15 +3,27 @@ name: CI
 on:
   push:
     branches: ["**"]
-    paths:
+    tags: ["v*"]
+    paths: &plugin_paths
       - "**.py"
+      - "views/**"
+      - ".astrbot-plugin/**"
       - "_conf_schema.json"
+      - "metadata.yaml"
+      - "requirements.txt"
+      - "logo.png"
+      - "LICENSE"
+      - "ARCHITECTURE.md"
+      - "CHANGELOG.md"
+      - "README.md"
+      - "docs/README.md"
+      - ".gitattributes"
+      - "admin-guide.md"
+      - "user-guide.md"
+      - "RELEASE_NOTES_v*.md"
       - ".github/workflows/ci.yml"
   pull_request:
-    paths:
-      - "**.py"
-      - "_conf_schema.json"
-      - ".github/workflows/ci.yml"
+    paths: *plugin_paths
   workflow_dispatch:
 
 permissions:
@@ -19,76 +31,159 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
   syntax-check:
-    name: Python 语法检查 (Python ${{ matrix.python-version }})
+    name: 语法检查 / Python ${{ matrix.python-version }}
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m compileall -q main.py adapter memory_diary tools tests
+      - run: python -m json.tool _conf_schema.json > /dev/null
+
+  package:
+    name: 构建 AstrBot 发布包
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install PyYAML
+      - name: 构建并检查包清单、大小和版本
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            python tools/package_release.py --check-source --tag "$GITHUB_REF_NAME"
+          else
+            python tools/package_release.py --check-source
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: astrbot-plugin-zip
+          path: dist/*.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  regression-tests:
+    name: 回归与安装测试 / AstrBot ${{ matrix.core }}
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
-
-    steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
-
-      - name: 设置 Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: 语法编译检查 (compileall)
-        run: |
-          python -m compileall -q main.py memory_diary views tests
-          echo "语法检查通过"
-
-      - name: JSON 配置校验
-        run: |
-          python -m json.tool _conf_schema.json > /dev/null
-          echo "JSON 校验通过"
-
-  regression-tests:
-    name: 回归测试 (AstrBot v4.29.3 core)
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
+        core: ["v4.29.3", "latest-4.x"]
     env:
-      ASTRBOT_VERSION: v4.29.3
-
+      REQUESTED_CORE: ${{ matrix.core }}
     steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
-
-      - name: 设置 Python 3.12
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
-      - name: 准备环境变量
-        run: echo "ASTRBOT_CORE=$RUNNER_TEMP/astrbot-core" >> "$GITHUB_ENV"
-
-      - name: 安装 uv
+      - name: 获取 AstrBot 源码
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install uv
-
-      - name: 拉取 AstrBot core（提供插件 API）
-        run: |
-          git clone --depth 1 --branch "$ASTRBOT_VERSION" \
-            https://github.com/AstrBotDevs/AstrBot.git "$ASTRBOT_CORE"
-
-      - name: 缓存 uv
-        uses: actions/cache@v4
+          repo=https://github.com/AstrBotDevs/AstrBot.git
+          version="$REQUESTED_CORE"
+          if [[ "$version" == latest-4.x ]]; then
+            version=$(git ls-remote --refs --tags "$repo" 'v4.*' |
+              awk -F/ '$NF ~ /^v4\.[0-9]+\.[0-9]+$/ {print $NF}' | sort -V | tail -1)
+          fi
+          test -n "$version"
+          git clone --quiet --depth 1 --branch "$version" "$repo" "$RUNNER_TEMP/astrbot-core"
+          echo "ASTRBOT_CORE=$RUNNER_TEMP/astrbot-core" >> "$GITHUB_ENV"
+          echo "ASTRBOT_VERSION=$version" >> "$GITHUB_ENV"
+          echo "AstrBot $version ($REQUESTED_CORE)"
+      - uses: actions/cache@v4
         with:
           path: ~/.cache/uv
-          key: uv-${{ runner.os }}-${{ env.ASTRBOT_VERSION }}
-          restore-keys: |
-            uv-${{ runner.os }}-
+          key: uv-${{ runner.os }}-${{ env.ASTRBOT_VERSION }}-${{ hashFiles('requirements.txt') }}
+      - name: 安装宿主和插件依赖
+        run: |
+          python -m pip install uv
+          uv pip install --system -r "$ASTRBOT_CORE/requirements.txt" -r requirements.txt
+      - run: python tests/run.py -v
+      - uses: actions/download-artifact@v4
+        with:
+          name: astrbot-plugin-zip
+          path: dist
+      - name: 从 ZIP 安装，打开阅读页并读取示例日记
+        run: python tests/package_smoke.py dist/*.zip
 
-      - name: 安装 AstrBot 依赖
-        run: uv pip install --system -r "$ASTRBOT_CORE/requirements.txt"
-        timeout-minutes: 15
+  oldest-host:
+    name: 最低版本 / AstrBot v4.0.0 私聊写入
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 按宿主发布时的锁文件装依赖
+        run: |
+          core="$RUNNER_TEMP/astrbot-v400"
+          git clone --quiet --depth 1 --branch v4.0.0 https://github.com/AstrBotDevs/AstrBot.git "$core"
+          python -m pip install uv
+          uv sync --project "$core" --frozen --no-dev --no-install-project --python 3.12
+          uv pip install --python "$core/.venv/bin/python" -r requirements.txt
+          echo "ASTRBOT_CORE=$core" >> "$GITHUB_ENV"
+      - name: 用当前私聊会话的模型写入并验签读回
+        run: '"$ASTRBOT_CORE/.venv/bin/python" tests/smoke_astrbot_v400.py'
 
-      - name: 运行回归测试
-        run: python tests/run.py -v
+  browser:
+    name: 阅读页 / Chrome 桌面与手机
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install aiohttp
+      - run: node --check views/diary-book/app.js
+      - run: python tests/browser_webui_v070.py
+
+  release:
+    name: 发布通过验收的 ZIP
+    if: github.ref_type == 'tag'
+    needs: [syntax-check, regression-tests, oldest-host, browser]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: astrbot-plugin-zip
+          path: dist
+      - name: 创建或补全当前标签的 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          notes="RELEASE_NOTES_$tag.md"
+          name="astrbot_plugin_memory_diary_${tag}.zip"
+          asset="dist/$name"
+          test -s "$asset" && test -s "$notes"
+          if gh release view "$tag" --json assets,isDraft > "$RUNNER_TEMP/release.json"; then
+            if jq -e --arg name "$name" 'any(.assets[]; .name == $name)' "$RUNNER_TEMP/release.json"; then
+              gh release download "$tag" --pattern "$name" --dir "$RUNNER_TEMP"
+              cmp "$asset" "$RUNNER_TEMP/$name"
+            else
+              gh release upload "$tag" "$asset"
+            fi
+            if jq -e '.isDraft' "$RUNNER_TEMP/release.json"; then
+              gh release edit "$tag" --draft=false --notes-file "$notes"
+            fi
+          else
+            gh release create "$tag" "$asset" --verify-tag --title "记忆日记 $tag" --notes-file "$notes"
+          fi

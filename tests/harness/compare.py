@@ -45,7 +45,7 @@ def _drop_json_field(raw: bytes, field: str) -> bytes:
     return raw
 
 
-def _drop_memo_scopes(raw: bytes) -> bytes:
+def _legacy_memo_fields(raw: bytes) -> bytes:
     try:
         data = json.loads(raw)
         memos = data.get("memos") if isinstance(data, dict) else None
@@ -54,6 +54,7 @@ def _drop_memo_scopes(raw: bytes) -> bytes:
         for memo in memos:
             if isinstance(memo, dict):
                 memo.pop("scope", None)
+                memo.pop("id", None)
         return json.dumps(data, ensure_ascii=False).encode("utf-8")
     except Exception:
         return raw
@@ -100,7 +101,7 @@ def _legacy_segment_info(value):
             for key, item in value.items()
             if not (
                 ({"mode", "scene", "absorbed"} <= set(value) and key in {"origin", "scope"})
-                or ({"time", "text", "scene"} <= set(value) and key == "scope")
+                or ({"time", "text", "scene"} <= set(value) and key in {"scope", "id"})
             )
         }
     return value
@@ -144,8 +145,8 @@ def normalise_bytes(raw: bytes, data_dir: Path, tmp_root: Path | None = None) ->
     # 两边比较前统一删掉该键（只在 JSON 里命中，zip 条目不受影响）。
     if b'"last_material_hash"' in text:
         text = _drop_json_field(text, "last_material_hash")
-    if b'"memos"' in text and b'"scope"' in text:
-        text = _drop_memo_scopes(text)
+    if b'"memos"' in text:
+        text = _legacy_memo_fields(text)
     return text
 
 

@@ -10,7 +10,7 @@ import re
 import secrets
 import zipfile
 
-from ..memory_diary.common import sniff_image_mime
+from ..memory_diary.common import sniff_image_mime, split_diary_identity
 from ..memory_diary.constants import PLUGIN_NAME
 from ..memory_diary.log import logger
 from .compat import _PluginUploadFile, _web_error, _web_json, _web_request, _WEB_API_OK
@@ -59,7 +59,7 @@ class WebDiaryApiMixin:
         reg(f"/{PLUGIN_NAME}/import", self.web_import, ["POST"],
             "日记本：导入迁移包")
         reg(f"/{PLUGIN_NAME}/delete_days", self.web_delete_days, ["POST"],
-            "日记本：批量删除某用户若干天的日记（不可恢复）")
+            "日记本：批量删除某用户若干天的日记")
         reg(f"/{PLUGIN_NAME}/prefs", self.web_get_prefs, ["GET"],
             "日记本：读取界面偏好")
         reg(f"/{PLUGIN_NAME}/prefs/save", self.web_save_prefs, ["POST"],
@@ -254,7 +254,7 @@ class WebDiaryApiMixin:
             file_key = path.stem[len("diary_"):]
             if not self._valid_file_key(file_key):
                 continue
-            owner, nick = self._zip_owner_info(path)
+            owner, nick, persona = self._zip_book_info(path)
             if not owner:
                 if owner_map is None:
                     owner_map = self._load_owner_map()
@@ -297,6 +297,8 @@ class WebDiaryApiMixin:
                 # 只显示昵称时用户在下拉框里分不清谁是谁；日记本是管理面板
                 # 页面，QQ 号本就出现在导出/验签流程里，不构成额外暴露。
                 "owner": owner,
+                "account": split_diary_identity(owner)[0],
+                "persona": self._persona_display_label(owner, persona),
                 "owner_known": bool(owner),
                 "protected": bool(owner and self._view_password_rec(owner)),
                 "day_count": day_count,
@@ -493,7 +495,7 @@ class WebDiaryApiMixin:
         return raw
 
     async def web_delete_days(self):
-        """批量删除某用户若干天的日记（不可恢复）。返回 deleted/remaining/missing。"""
+        """批量删除某用户若干天的日记。返回 deleted/remaining/missing。"""
         payload = await _web_request.json(default={})
         if not isinstance(payload, dict):
             return _web_error("无效的请求内容", status_code=400)
@@ -539,14 +541,19 @@ class WebDiaryApiMixin:
         if gate is not None:
             return gate
 
-        deleted = self._delete_entries(owner, [self._md_entry(d) for d in days])
-        remaining = len(self._list_entries(owner))
+        names = [self._md_entry(d) for d in days]
+        deleted = self._delete_entries(owner, names)
+        remaining_entries = self._list_entries(owner)
+        if not deleted and (set(names).intersection(remaining_entries) or self._corrupt_notice(owner)):
+            return _web_error("删除失败，请检查日记包、回收站及数据目录权限", status_code=500)
+        remaining = len(remaining_entries)
         logger.info(
             f"[memory_diary] Web 批量删除日记：主人 {owner} 删除 {deleted} 天，"
             f"剩余 {remaining} 天"
         )
         return _web_json({
             "deleted": deleted,
+            "trash_retention_days": self._trash_retention_days() if deleted else 0,
             "remaining": remaining,
             # 选了但 zip 里不存在的天数（前端用于提示「部分日期没有日记」）
             "missing": max(0, len(days) - deleted),

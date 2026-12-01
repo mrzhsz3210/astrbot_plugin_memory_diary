@@ -204,6 +204,12 @@ class CompanionBridgeMixin:
         )
 
     def _companion_observe_event(self, event) -> None:
+        if event.get_group_id():
+            return
+        umo = str(getattr(event, "unified_msg_origin", "") or "")
+        parts = umo.split(":", 2)
+        if len(parts) != 3 or parts[1] != "FriendMessage" or not parts[0] or not parts[2]:
+            return
         sender_id = str(event.get_sender_id() or "").strip()
         account_id = str(event.get_self_id() or "").strip()
         try:
@@ -211,17 +217,14 @@ class CompanionBridgeMixin:
         except Exception:
             platform = ""
         if not platform:
-            platform = str(getattr(event, "unified_msg_origin", "") or "").split(":", 1)[0].strip()
-        bot_id = str(
-            getattr(event, "bot_id", "") or getattr(event, "logical_bot_id", "") or account_id
-        ).strip()
-        if not all((sender_id, account_id, platform, bot_id)):
+            platform = parts[0]
+        if not all((sender_id, account_id, platform)):
             return
         scopes = self._companion_sender_scopes.setdefault(sender_id, set())
-        scopes.add((platform, bot_id, account_id))
+        scopes.add((platform, account_id, umo))
         self._cap_state(self._companion_sender_scopes)
 
-    def _companion_sender_id(self, context) -> str | None:
+    async def _companion_diary_identity(self, context) -> str | None:
         scope = self._companion_field(context, "scope")
         kind = ""
         for key in ("kind", "conversation_type", "chat_type", "type"):
@@ -270,7 +273,7 @@ class CompanionBridgeMixin:
         # （用户可自定义，如"蓝色大肥鱼"），不是适配器类型；subject_id 前缀
         # 才是适配器族。强锚点是 account_id（Bot 账号）。学习集来自真实事件
         # （适配器类型 + Bot 账号），据此校验：账号一致，且前缀族与学习到
-        # 的适配器类型一致。
+        # 的适配器类型一致，再按平台实例定位真实私聊 UMO。
         prefix_family = ""
         for prefix in _PREFIX_ADAPTER_FAMILY:
             if sender_id.startswith(prefix):
@@ -279,14 +282,17 @@ class CompanionBridgeMixin:
                 break
         if not sender_id:
             return None
-        learned = self._companion_sender_scopes.get(sender_id, set())
-        for learned_platform, _learned_bot, learned_account in learned:
-            if learned_account != account_id:
-                continue
-            if prefix_family and learned_platform not in _PREFIX_ADAPTER_FAMILY[prefix_family]:
-                continue
-            return sender_id
-        return None
+        origins = {
+            umo for adapter, account, umo in self._companion_sender_scopes.get(sender_id, ())
+            if account == account_id and umo.split(":", 1)[0] == platform
+            and (not prefix_family or adapter in _PREFIX_ADAPTER_FAMILY[prefix_family])
+        }
+        if len(origins) != 1:
+            return None
+        if not self._is_allowed(sender_id):
+            raise PermissionError("陪伴插件请求的身份不在白名单内")
+        diary_id, _ = await self._diary_identity_info(origins.pop(), sender_id, strict=True)
+        return diary_id or None
 
     def _companion_search(self, sender_id: str, query: str, limit: int, deadline=None) -> list:
         result = search_diaries_multi(
@@ -303,14 +309,14 @@ class CompanionBridgeMixin:
     async def _companion_read(self, request):
         sender_id = None
         try:
-            sender_id = self._companion_sender_id(request.get("context"))
+            sender_id = await self._companion_diary_identity(request.get("context"))
             logger.info(
                 "[memory_diary] 陪伴插件 read 请求："
                 f"purpose={request.get('purpose') or ''}，"
                 f"sender={sender_id or '(未解析)'}，"
                 f"limit={request.get('limit')}，max_chars={request.get('max_chars')}"
             )
-            if not sender_id or not self._is_allowed(sender_id):
+            if not sender_id:
                 return {"items": []}
             purpose = str(request.get("purpose") or "recall")
             query = str(request.get("query") or "") if purpose == "recall" else ""
@@ -374,11 +380,9 @@ class CompanionBridgeMixin:
         return memory_id
 
     async def _companion_summary(self, request):
-        sender_id = self._companion_sender_id(request.get("context"))
+        sender_id = await self._companion_diary_identity(request.get("context"))
         if not sender_id:
             raise ValueError("陪伴插件统计请求缺少可归属的私聊身份")
-        if not self._is_allowed(sender_id):
-            raise PermissionError("陪伴插件统计请求的身份不在白名单内")
         count = len(self._list_entries(sender_id))
         return {
             "counts": {

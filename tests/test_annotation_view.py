@@ -206,27 +206,15 @@ def test_view_css_annotation_styles():
     assert "max-width" in css, ".ann-card 窄屏不能撑破活页本"
 
 
-def test_view_css_annotation_card_floats_above_binder():
-    """长批注卡片曾被书页下缘裁掉一角（看着像被活页本盖住）。
-
-    修复：卡片改成 position: fixed 的悬浮层，浮在活页本之上；同时书本投影
-    从 filter: drop-shadow 换成 box-shadow —— filter 会给 fixed 子元素创建
-    包含块，卡片又会退回被 .page 的 overflow: hidden 裁切。
-    """
+def test_view_css_narrow_annotation_can_scroll_inside_viewport():
+    """窄屏长批注定位到视口并在卡片内滚动；边缘命中在浏览器用例验证。"""
     css = _view("style.css")
     card_block = css.split(".diary-body .ann-card {", 1)[1].split("}", 1)[0]
     assert "position: fixed" in card_block, "批注卡片必须是 fixed 悬浮层"
-    assert "z-index: 60" in card_block, (
-        "批注卡片要盖在活页本（.spine z-index: 2）与顶栏（z-index: 10）之上"
-    )
     assert "overflow-y: auto" in card_block, "超长批注在卡片内部滚动，不撑出视口"
     book_block = css.split(".book {", 1)[1].split("}", 1)[0]
     assert "filter" not in book_block, (
-        ".book 不能用 filter: drop-shadow —— 它会给 fixed 卡片创建包含块，"
-        "卡片会被书页 overflow: hidden 重新裁掉；书本投影改用 box-shadow"
-    )
-    assert "box-shadow: 0 14px 22px var(--shadow)" in book_block, (
-        "书本投影改由 box-shadow 承担"
+        "书本上的 filter 会使 fixed 卡片被书页下缘裁掉"
     )
 
 

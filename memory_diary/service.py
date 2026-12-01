@@ -23,8 +23,8 @@ if TYPE_CHECKING:  # 仅为类型标注；运行时不依赖 AstrBot
     from astrbot.api.provider import ProviderRequest
 
 from .common import (
+    legacy_persona_key,
     make_diary_identity,
-    sanitize_persona_id,
     strip_prompt_scaffold,
 )
 from .constants import (
@@ -70,6 +70,13 @@ _AUTO_TASK_HOLDER: dict = {"task": None, "owner": None}
 class ServiceMixin:
     """写作编排、上下文哨兵与定时任务；由 MemoryDiaryCore 组合。"""
 
+    async def _chat_provider(self, umo: str):
+        """按会话选择模型。早期 AstrBot 4.x 提供同步查询接口。"""
+        get_async = getattr(self.context, "get_using_provider_async", None)
+        if get_async is not None:
+            return await get_async(umo=umo)
+        return self.context.get_using_provider(umo=umo)
+
     # ------------------------- 会话历史 -------------------------
 
     async def _get_history(self, umo: str) -> list:
@@ -103,7 +110,7 @@ class ServiceMixin:
             return await value
         return value
 
-    async def _resolve_persona(self, umo: str) -> dict:
+    async def _resolve_persona(self, umo: str, *, strict: bool = False) -> dict:
         """解析当前会话使用的人格，返回 {"id", "name", "prompt", "is_default"}。
 
         探测链与 v0.7.5 的 _get_persona_prompt 兼容，但 v0.7.7 起优先走
@@ -116,7 +123,7 @@ class ServiceMixin:
         匹配）：人格改名在 AstrBot 侧等价于换了一个人格（旧会话的 persona_id
         同样悬空），因此这里沿用该口径，改名后旧人格日记留在旧身份名下。
         """
-        result = {"id": "", "name": "", "prompt": "", "is_default": True}
+        result = {} if strict else {"id": "", "name": "", "prompt": "", "is_default": True}
         pm = getattr(self.context, "persona_manager", None)
         if pm is None:
             return result
@@ -146,7 +153,14 @@ class ServiceMixin:
                     )
                     sel_id, persona = resolved[0], resolved[1]
                 except Exception:
+                    if strict:
+                        return {}
                     sel_id, persona = None, None
+                if strict and (
+                    not sel_id or persona is None
+                    or sel_id in ("_chatui_default_", "[%None]")
+                ):
+                    return {}
                 if (
                     sel_id
                     and sel_id not in ("[%None]", "_chatui_default_")
@@ -225,6 +239,8 @@ class ServiceMixin:
                             pm, umo, str(pid)
                         ),
                     }
+            if strict and persona_id and persona_id != "[%None]":
+                return {}
             # 2) 回退到默认人格（同样按版本探测接口名）
             for getter_name in ("get_default_persona_v3", "get_default_persona"):
                 getter = getattr(pm, getter_name, None)
@@ -319,17 +335,52 @@ class ServiceMixin:
         """获取当前会话使用的人设 system_prompt；取不到时返回空串。"""
         return str((await self._resolve_persona(umo)).get("prompt") or "")
 
-    async def _diary_identity_info(self, umo: str, sender_id) -> tuple:
-        """存储身份解析：返回 (identity, persona_name)。
+    def _persona_storage_identity(self, base: str, pid: str) -> str:
+        """首次遇到旧签名域时固定其归属，避免增删人格后重新分配旧日记。"""
+        exact = make_diary_identity(base, pid)
+        old_key = legacy_persona_key(pid)
+        if not self._is_allowed(base):
+            return exact
+        prefs, ok = self._read_pref_file(base)
+        if not ok:
+            raise DiaryCorruptError("人格归属偏好损坏，无法确定日记本")
+        bindings = prefs.setdefault("persona_legacy_owners", {})
+        if not isinstance(bindings, dict):
+            raise DiaryCorruptError("人格归属偏好格式无效")
+        legacy = make_diary_identity(base, pid, legacy_key=old_key)
+        dirty = False
+        can_use_legacy = bool(old_key and old_key != "__default__")
+        if can_use_legacy and old_key not in bindings:
+            # AstrBot 的已加载人格列表与会话解析器使用同一份名称。无法列举时
+            # 保留旧本供 Web 查看，不把身份不明的旧数据交给当前人格。
+            personas = getattr(self.context.persona_manager, "personas_v3", ())
+            names = (item.get("name") for item in personas or () if isinstance(item, dict))
+            candidates = {name for name in names if isinstance(name, str) and legacy_persona_key(name) == old_key}
+            owner = None
+            if candidates == {pid}:
+                path = self._diary_path(legacy)
+                if (
+                    pid == old_key or path.exists() or self._memos_of(legacy, prefs)
+                    or any(self._backup_dir().glob(f"{path.stem}_*.zip"))
+                    or self.list_trash(legacy)
+                ):
+                    owner = pid
+            bindings[old_key] = owner
+            dirty = True
+        use_legacy = can_use_legacy and bindings.get(old_key) == pid
+        if not use_legacy:
+            names = prefs.setdefault("persona_display_names", {})
+            if not isinstance(names, dict):
+                raise DiaryCorruptError("人格名称偏好格式无效")
+            if names.get(exact) != pid:
+                names[exact] = pid
+                dirty = True
+        if dirty and not self._save_pref_data(base, prefs):
+            raise DiaryCorruptError("人格归属未能保存，无法确定日记本")
+        return legacy if use_legacy else exact
 
-        - persona_isolation 关闭 / 默认人格 / 解析失败 → (原始 sender_id, "")，
-          与 v0.7.5 行为逐字节一致（旧文件归属默认人格，零迁移）；
-        - 非默认人格 → ("<sender>::p::<persona_id>", 人格名)，读写删都在
-          该人格自己的日记文件里。
-
-        旧文件归属提示：隔离生效且旧版（sender 维度）日记文件还存在时，
-        每个 sender 记一次日志，说明旧日记仍归属默认人格（任务单坑 3）。
-        """
+    async def _diary_identity_info(self, umo: str, sender_id, *, strict: bool = False) -> tuple:
+        """返回当前日记的存储身份与人格名。联动严格模式在无法识别人格时返回空身份。"""
         base = str(sender_id or "")
         if not base:
             return base, ""
@@ -337,17 +388,19 @@ class ServiceMixin:
             if not bool(self.config.get("persona_isolation", True)):
                 return base, ""
         except Exception:
-            return base, ""
+            return ("" if strict else base), ""
         try:
-            info = await self._resolve_persona(umo)
+            info = await self._resolve_persona(umo, strict=strict)
         except Exception as e:
-            logger.warning(f"[memory_diary] 人格解析失败，本次按未隔离处理: {e}")
-            return base, ""
+            logger.warning(f"[memory_diary] 人格解析失败: {e}")
+            return ("" if strict else base), ""
+        if strict and not info:
+            return "", ""
         if info.get("is_default", True):
             return base, ""
-        pid = sanitize_persona_id(info.get("id"))
+        pid = str(info.get("id") or "")
         if not pid:
-            return base, ""
+            return ("" if strict else base), ""
         try:
             hinted = getattr(self, "_persona_hint_logged", None)
             if hinted is None:
@@ -361,7 +414,8 @@ class ServiceMixin:
                 )
         except Exception:
             pass
-        return make_diary_identity(base, pid), str(info.get("name") or pid)
+        identity = self._persona_storage_identity(base, pid)
+        return identity, str(info.get("name") or pid)
 
     async def _diary_identity(self, umo: str, sender_id) -> str:
         """只要身份字符串的便捷封装（见 _diary_identity_info）。"""
@@ -684,7 +738,12 @@ class ServiceMixin:
 
         requested = requested_mode if requested_mode in ("auto", "brief", "full") else "auto"
         # 具体群只吸收本群备忘；私聊保留原有吸收全部备忘的兼容行为。
-        memos = self._load_memos(sender_id, scope=write_scope) if is_group else self._load_memos(sender_id)
+        try:
+            memos = self._load_memos(
+                sender_id, scope=write_scope if is_group else "", for_write=True
+            )
+        except OSError as exc:
+            return None, str(exc)
         material_batch = self.external_material_batch(sender_id, write_scope)
         # 完整篇可以把同场景的旧简记作为素材；简记不回头合并旧简记。
         has_merge_material = requested == "full" and bool(briefs)
@@ -873,7 +932,7 @@ class ServiceMixin:
             logger.warning(f"[memory_diary] 组装插图提示词失败（本次不插图）: {e}")
         prompt = "\n".join(prompt_parts)
 
-        provider = await self.context.get_using_provider_async(umo=umo)
+        provider = await self._chat_provider(umo)
         if provider is None:
             return None, "当前没有可用的 LLM 提供商"
 
@@ -1059,6 +1118,8 @@ class ServiceMixin:
                     )
                 ) if material_batch else None,
             )
+            if memos and not self._consume_memos(sender_id, {m["id"] for m in memos}):
+                logger.warning("[memory_diary] 日记已保存，写入本篇的备忘未能从待写列表移除")
             # 插图调度：创建后台任务（不阻塞本次返回）；形象档案为空时先走确认仪式
             try:
                 await self._schedule_illustrations(
@@ -1093,11 +1154,6 @@ class ServiceMixin:
                     "last_extra_hash": extra_hash if extra_pending else "",
                 },
             )
-            # 只清已吸收的作用域；群共享不会跨群清备忘。
-            if is_group:
-                self._clear_memos(sender_id, scopes=(write_scope,))
-            else:
-                self._clear_memos(sender_id)
             if not self.record_successful_write(sender_id):
                 logger.warning("[memory_diary] 连续不写计数未能清零（不影响日记）")
             if mode == "life":
@@ -1152,7 +1208,7 @@ class ServiceMixin:
     async def _in_character_notice(self, umo: str, situation: str) -> str:
         """让她以人设口吻生成一句给用户的口头通知；失败时返回空串。"""
         try:
-            provider = await self.context.get_using_provider_async(umo=umo)
+            provider = await self._chat_provider(umo)
             if provider is None:
                 return ""
             persona_prompt = ""
@@ -1344,7 +1400,7 @@ class ServiceMixin:
         不是属性，所以先把 ``meta()`` 调出来再兜底取 id/name。
         """
         try:
-            provider = await self.context.get_using_provider_async(umo=umo)
+            provider = await self._chat_provider(umo)
         except Exception:
             return ""
         if provider is None:

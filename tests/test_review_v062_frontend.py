@@ -164,7 +164,7 @@ def test_read_failures_are_surfaced_and_clear_stale_data():
     js = _read("app.js")
     assert "function showDiaryReadFailure(" in js, "缺少目录/正文读取失败处理"
     assert "function showUsersReadFailure(" in js, "缺少用户列表读取失败处理"
-    assert "读取失败，请点「⟳ 刷新」重试" in js, "右页/空舞台缺少明确失败文案"
+    assert "读取失败，请点「更多 → 刷新」重试" in js, "右页/空舞台缺少明确失败文案"
     assert "async function refreshAll(" in js, "缺少统一刷新入口 refreshAll"
     assert re.search(r"refreshAll\(\s*\{\s*announce:\s*true\s*\}\s*\)", js), (
         "刷新按钮应走 refreshAll({announce:true})：成功才提示「已刷新」"
@@ -250,7 +250,7 @@ def test_search_and_material_panels_use_password_gate_and_retry():
     assert "if (r === null) return;" in materials_fn
 
     post_fn = js[js.index("async function gatedPost(") :]
-    post_fn = post_fn[: post_fn.index("/* ---------- 查看密码：顶栏的锁按钮")]
+    post_fn = post_fn[: post_fn.index("/* ---------- 查看密码 ----------")]
     for marker in (
         "bridge.apiPost", "...authParams()", "r.need_password",
         "PASSWORD_REQUIRED", "PASSWORD_WRONG", "acquireToken", "continue",

@@ -263,7 +263,10 @@ async def test_missing_signature_entry_listed_and_tampered():
         else:
             raise AssertionError("缺签名条目存在时写路径必须拒绝写入")
 
-        # 允许删除
+        # 缺签名原件无法验签恢复，开启回收站时应保留。
+        assert plugin._delete_entries(SENDER, [entry]) == 0
+        assert plugin._list_entries(SENDER) == [entry]
+        plugin.config["trash_retention_days"] = 0
         assert plugin._delete_entries(SENDER, [entry]) == 1
         assert plugin._list_entries(SENDER) == []
 

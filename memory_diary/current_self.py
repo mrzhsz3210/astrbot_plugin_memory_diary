@@ -421,7 +421,7 @@ class CurrentSelfMixin:
         return block
 
     async def _current_self_source(self, umo: str, entry: str) -> dict:
-        provider = await self.context.get_using_provider_async(umo=umo)
+        provider = await self._chat_provider(umo)
         model = str(
             getattr(provider, "model", "")
             or getattr(provider, "model_name", "")
@@ -489,7 +489,7 @@ class CurrentSelfMixin:
         next_count = int(data.get("since_rewrite") or 0) + 1
         full = trigger or data["current"] is None or next_count >= every
         source = await self._current_self_source(umo, entry)
-        provider = await self.context.get_using_provider_async(umo=umo)
+        provider = await self._chat_provider(umo)
         if provider is None:
             return False
         previous = (data["current"] or {}).get("text", "")
