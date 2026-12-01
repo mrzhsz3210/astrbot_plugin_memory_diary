@@ -1,0 +1,34 @@
+name: 同步没药女士的 v0.7.8 发布文案
+on:
+  push:
+    branches: [docs/sync-v078-character-credit]
+permissions:
+  contents: write
+jobs:
+  notes:
+    if: github.event.deleted == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: 更新已发布的角色介绍
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view v0.7.8 --json body > current.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          body = json.loads(Path("current.json").read_text())["body"]
+          old = "插件换上了手捧日记本的紫发女孩图标。"
+          new = "插件的新图标画的是我的oc没药女士。"
+          if old not in body and body.count(new) == 1:
+              raise SystemExit(0)
+          if body.count(old) != 1:
+              raise SystemExit("发布正文与预期不符")
+          Path("updated.md").write_text(body.replace(old, new))
+          PY
+          if [[ -f updated.md ]]; then
+            gh release edit v0.7.8 --notes-file updated.md
+          fi
