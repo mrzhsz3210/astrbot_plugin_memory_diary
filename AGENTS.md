@@ -44,6 +44,8 @@
 - 发布 zip 只含运行时文件（对照上一版包清单）；**绝不打包** `tests/`、`baseline/`、`docs/`、
   `.diary_key`、`__pycache__/`。运行 `python tools/package_release.py --tag vX.Y.Z`，向 `dist/` 写入对应版本的安装包。
   推送同名 Git 标签后，CI 将通过安装测试的同一份 ZIP 附到 GitHub Release。
+  若已推标签仅因 CI 环境故障未能发布，可在主分支的 CI 修复提交末尾写入 `Release-Tag: vX.Y.Z`。
+  全部测试通过后，工作流会用原标签重建 ZIP，逐字节核对安装包和发布说明，再发布该标签。
 - `CHANGELOG.md` 每个版本补一节；`RELEASE_NOTES_v<版本>.md` 随发布目录走（含致谢与回退说明）。
 - 改 `_conf_schema.json` 时跑一遍 `python -m json.tool`（CI 也会查）。
 

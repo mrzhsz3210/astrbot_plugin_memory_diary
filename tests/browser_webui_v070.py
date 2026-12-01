@@ -1,8 +1,8 @@
 """Chromium / Edge 阅读页回归，使用隔离的浏览器配置和模拟插件数据。
 
-运行（需要 Chromium 或 Edge，以及 AstrBot 环境中的 aiohttp）：
+运行（需要 Chrome、Chromium 或 Edge，以及 AstrBot 环境中的 aiohttp）：
     <带 AstrBot 依赖的 python> tests/browser_webui_v070.py
-本脚本由 tests/run.py 之外的显式入口运行，不依赖 pytest。
+可通过 CHROME_BIN 指定浏览器可执行文件。
 """
 
 from __future__ import annotations
@@ -10,8 +10,8 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+import os
 import shutil
-import socket
 import subprocess
 import tempfile
 import threading
@@ -24,11 +24,6 @@ import aiohttp
 
 ROOT = Path(__file__).resolve().parents[1]
 VIEW = ROOT / "views" / "diary-book"
-BROWSER_CANDIDATES = (
-    Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
-    Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
-    *(Path(path) for name in ("chromium", "google-chrome", "msedge") if (path := shutil.which(name))),
-)
 
 MOCK = r"""
 document.documentElement.dataset.theme = localStorage.getItem("diaryTestMode") || "light";
@@ -97,10 +92,44 @@ window.AstrBotPluginView = {
 """
 
 
-def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+def browser_executable() -> str:
+    override = os.environ.get("CHROME_BIN")
+    if override:
+        executable = shutil.which(override)
+        if not executable:
+            raise RuntimeError(f"CHROME_BIN 指定的浏览器不可执行：{override}")
+        return executable
+    for candidate in (
+        "google-chrome", "google-chrome-stable", "chromium", "msedge",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    ):
+        executable = shutil.which(candidate)
+        if executable:
+            return executable
+    raise RuntimeError("请安装 Chrome、Chromium 或 Edge，或设置 CHROME_BIN")
+
+
+async def wait_for_page(session, process, profile, stderr_path):
+    deadline = time.monotonic() + 25
+    while process.poll() is None and time.monotonic() < deadline:
+        try:
+            lines = (profile / "DevToolsActivePort").read_text(encoding="ascii").splitlines()
+            if lines:
+                port = int(lines[0])
+                async with session.get(f"http://127.0.0.1:{port}/json/list", timeout=1) as response:
+                    targets = await response.json()
+                for target in targets:
+                    if target.get("type") == "page":
+                        return target
+        except (OSError, ValueError, aiohttp.ClientError, asyncio.TimeoutError):
+            pass
+        await asyncio.sleep(0.2)
+    status = "启动超时" if process.returncode is None else f"提前退出，退出码 {process.returncode}"
+    with stderr_path.open("rb") as stream:
+        stream.seek(max(0, stderr_path.stat().st_size - 4000))
+        diagnostic = stream.read().decode("utf-8", errors="replace").strip()
+    raise RuntimeError(f"{process.args[0]} CDP {status}\n{diagnostic or '浏览器没有输出错误信息'}")
 
 
 async def call(ws, counter, method, params=None):
@@ -274,9 +303,7 @@ async def check_delete_feedback(ws, counter):
 
 
 async def run_browser_test():
-    browser = next((path for path in BROWSER_CANDIDATES if path.is_file()), None)
-    if browser is None:
-        raise RuntimeError("请安装 Chromium 或 Edge 后运行浏览器回归")
+    browser = browser_executable()
     tmp = Path(tempfile.mkdtemp(prefix="memory_diary_webui_browser_"))
     webroot = tmp / "www"
     shutil.copytree(VIEW, webroot)
@@ -291,32 +318,21 @@ async def run_browser_test():
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
-    port = free_port()
     profile = tmp / "browser-profile"
-    proc = subprocess.Popen(
-        [
-            str(browser), "--headless=new", "--disable-gpu", "--no-first-run",
-            f"--user-data-dir={profile}", f"--remote-debugging-port={port}", "about:blank",
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    stderr_path = tmp / "browser.stderr"
+    proc = None
     try:
+        with stderr_path.open("wb") as stderr:
+            proc = subprocess.Popen(
+                [
+                    browser, "--headless=new", "--disable-gpu", "--no-first-run",
+                    f"--user-data-dir={profile}", "--remote-debugging-port=0", "about:blank",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=stderr,
+            )
         async with aiohttp.ClientSession() as session:
-            targets = None
-            deadline = time.monotonic() + 25
-            while time.monotonic() < deadline:
-                try:
-                    async with session.get(f"http://127.0.0.1:{port}/json/list") as response:
-                        targets = await response.json()
-                    if targets:
-                        break
-                except Exception:
-                    pass
-                await asyncio.sleep(0.2)
-            if not targets:
-                raise RuntimeError("浏览器 CDP 启动超时")
-            page = next(target for target in targets if target.get("type") == "page")
+            page = await wait_for_page(session, proc, profile, stderr_path)
             async with session.ws_connect(page["webSocketDebuggerUrl"], max_msg_size=0) as ws:
                 counter = [0]
                 await call(ws, counter, "Page.enable")
@@ -498,11 +514,13 @@ async def run_browser_test():
                     "narrow_375": narrow,
                 }, ensure_ascii=False, indent=2))
     finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except Exception:
-            proc.kill()
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
         server.shutdown()
         server.server_close()
         shutil.rmtree(tmp, ignore_errors=True)

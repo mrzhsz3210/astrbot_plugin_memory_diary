@@ -147,11 +147,19 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install aiohttp
       - run: node --check views/diary-book/app.js
-      - run: python tests/browser_webui_v070.py
+      - name: 用运行器的 Google Chrome 验证阅读页
+        env:
+          CHROME_BIN: /usr/bin/google-chrome
+        run: |
+          "$CHROME_BIN" --version
+          python tests/browser_webui_v070.py
 
   release:
     name: 发布通过验收的 ZIP
-    if: github.ref_type == 'tag'
+    if: >-
+      github.ref_type == 'tag' ||
+      (github.event_name == 'push' && github.ref_name == github.event.repository.default_branch &&
+       contains(github.event.head_commit.message, 'Release-Tag: '))
     needs: [syntax-check, regression-tests, oldest-host, browser]
     runs-on: ubuntu-latest
     permissions:
@@ -160,16 +168,34 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           name: astrbot-plugin-zip
           path: dist
+      - uses: actions/setup-python@v5
+        if: github.ref_type != 'tag'
+        with:
+          python-version: "3.12"
+      - name: 核对重试发布的标签、更新说明和安装包
+        if: github.ref_type != 'tag'
+        run: |
+          tag=$(git log -1 --format='%(trailers:key=Release-Tag,valueonly)')
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git merge-base --is-ancestor "refs/tags/$tag^{commit}" HEAD
+          git worktree add --detach "$RUNNER_TEMP/release-source" "refs/tags/$tag"
+          python -m pip install PyYAML
+          python "$RUNNER_TEMP/release-source/tools/package_release.py" --tag "$tag" --output-dir "$RUNNER_TEMP/tag-zip"
+          cmp "RELEASE_NOTES_${tag}.md" "$RUNNER_TEMP/release-source/RELEASE_NOTES_${tag}.md"
+          asset="astrbot_plugin_memory_diary_${tag}.zip"
+          cmp "dist/$asset" "$RUNNER_TEMP/tag-zip/$asset"
+          echo "RETRY_RELEASE_TAG=$tag" >> "$GITHUB_ENV"
       - name: 创建或补全当前标签的 Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          tag="$GITHUB_REF_NAME"
+          tag="${RETRY_RELEASE_TAG:-$GITHUB_REF_NAME}"
           notes="RELEASE_NOTES_$tag.md"
           name="astrbot_plugin_memory_diary_${tag}.zip"
           asset="dist/$name"
