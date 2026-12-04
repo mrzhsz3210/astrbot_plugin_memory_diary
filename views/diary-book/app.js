@@ -849,9 +849,9 @@ function annotationBodyHtml(ann) {
 
 function annotationCardHtml(ann, ord) {
   return (
-    `<span class="ann-card" role="note" id="ann-card-${ord}" tabindex="-1" data-ann-id="` +
+    `<span class="ann-card" role="note" aria-label="第 ${ord} 条页边批注" id="ann-card-${ord}" tabindex="-1" data-ann-id="` +
     `${escapeAttr(annText(ann && ann.id))}">` +
-    `<span class="ann-label">${ord} · 页边批注</span>` +
+    `<span class="ann-label" aria-hidden="true">${ord}</span>` +
     annotationBodyHtml(ann) +
     `</span>`
   );

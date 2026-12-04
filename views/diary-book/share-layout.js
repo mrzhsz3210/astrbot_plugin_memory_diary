@@ -30,11 +30,11 @@ window.DiaryShareLayout = (() => {
     return !(/[a-zA-Z0-9_]$/u.test(left.text) && /^[a-zA-Z0-9_]/u.test(right.text));
   }
 
-  function wrap(tokens, limit) {
+  function wrap(tokens, limit, firstIndent = 0) {
     const lines = [];
     let start = 0;
     while (start < tokens.length) {
-      let end = start, lastBreak = start, used = 0;
+      let end = start, lastBreak = start, used = start === 0 ? firstIndent : 0;
       while (end < tokens.length) {
         if (end > start && canBreak(tokens[end - 1], tokens[end])) lastBreak = end;
         const next = used + tokens[end].width;
@@ -47,6 +47,24 @@ window.DiaryShareLayout = (() => {
       start = end;
     }
     return lines;
+  }
+
+  // Diaries store plain text. Full entries commonly use 【标题】; the excerpt
+  // reader also recognizes bracketed and Markdown headings. An unmarked short
+  // line opening a block can be a section name when followed by prose.
+  function firstLineIndent(text, paragraphs, index) {
+    const heading = /^(?:【[^】]+】|\[[^\]]+\]|\*\*.+\*\*|——.+——)[：:]?$/u.test(text.trimEnd())
+      || /^#{1,6}\s+\S/u.test(text);
+    const listOrQuote = /^(?:[-*+•]\s+|\d+[.)]\s+|(?:\d+|[一二三四五六七八九十]+)、|>)/u.test(text);
+    if (heading || listOrQuote) return 0;
+    const startsBlock = index === 0 || !paragraphs[index - 1].trim();
+    if (startsBlock && /^[\p{L}\p{N} ·]{1,20}[：:]?$/u.test(text.trimEnd())) {
+      const next = paragraphs[index + 1]?.trim() || "";
+      const proseFollows = next ? next.length > text.length :
+        (paragraphs[index + 2]?.trim().length || 0) >= Math.max(16, text.length * 2);
+      if (proseFollows) return 0;
+    }
+    return BODY.size * 2;
   }
 
   function create({ date, weekday, body, notes = [], signature = "", edited = false, image = null }) {
@@ -137,9 +155,13 @@ window.DiaryShareLayout = (() => {
     const paragraphs = body.replace(/\n+$/, "").split("\n");
     for (let part = 0; part < paragraphs.length; part++) {
       const paragraph = paragraphs[part];
+      // Treat existing leading spaces as layout so an already-indented diary
+      // still starts at two em. Annotation offsets remain in the original text.
+      const text = paragraph.trimStart();
+      const textStart = offset + paragraph.length - text.length;
       const tokens = [];
-      eachGrapheme(paragraph, (char, index) => {
-        const pos = offset + index;
+      eachGrapheme(text, (char, index) => {
+        const pos = textStart + index;
         while (noteIndex < ordered.length && ordered[noteIndex].end <= pos) noteIndex++;
         const n = ordered[noteIndex];
         const marked = n && pos >= n.start && pos < n.end;
@@ -149,13 +171,14 @@ window.DiaryShareLayout = (() => {
       offset += paragraph.length + 1;
       if (!tokens.length) { pendingGap = 8; continue; }
       y += pendingGap;
-      const rows = wrap(tokens, INNER);
+      const indent = firstLineIndent(text, paragraphs, part);
+      const rows = wrap(tokens, INNER, indent);
       for (let i = 0; i < rows.length; i++) {
         const remaining = rows.length - i;
         const ending = part === paragraphs.length - 1 && remaining <= 2;
         const space = ending ? 18.4 * remaining + tailSpace : 18.4;
         if (y + space > BOTTOM) newPage();
-        drawLine(rows[i], M, y + 12);
+        drawLine(rows[i], M + (i === 0 ? indent : 0), y + 12);
         y += 18.4;
       }
       pendingGap = 3;

@@ -226,12 +226,24 @@ async def select_theme(ws, counter, theme):
     )
 
 
+async def check_annotation_labels(ws, counter, expected_numbers):
+    labels = await evaluate(ws, counter, """[...document.querySelectorAll('.ann-badge')].flatMap(badge => {
+      const card = document.getElementById(badge.getAttribute('aria-controls'));
+      if (!card.getClientRects().length) return [];
+      return [[badge.textContent, card.querySelector('.ann-label').innerText,
+        badge.getAttribute('aria-label'), card.getAttribute('aria-label')]];
+    })""")
+    assert labels == [[str(n), str(n), f"第 {n} 条页边批注", f"第 {n} 条页边批注"]
+                      for n in expected_numbers], labels
+
+
 async def check_desktop_reader(ws, counter):
     await wait_for(ws, counter, """
       document.querySelectorAll('.month-heading').length === 2 &&
       document.querySelector('.ann-card').getBoundingClientRect().width > 0 &&
       !!document.querySelector('figure.img-loaded.landscape img')
     """)
+    await check_annotation_labels(ws, counter, [1, 2])
     layout = await evaluate(ws, counter, """(() => {
       const rect = el => el.getBoundingClientRect();
       const [card, second] = [...document.querySelectorAll('.ann-card')].map(rect);
@@ -315,7 +327,8 @@ async def check_share_pdf(ws, counter, tmp):
     if not await evaluate(ws, counter, "shareDialog.open"):
         await click(ws, counter, "#btnSharePage")
         await click(ws, counter, "#shareNotes")
-    await evaluate(ws, counter, """shareBody.value = "就把书再翻出来。\\n\\n" +
+    await evaluate(ws, counter, """shareBody.value = "我眼中的她\\n就把书再翻出来。\\n\\n" +
+        "【这几天】\\n　　" + "甲".repeat(1800) + "\\n\\n" +
         Array.from({length: 64}, (_, i) => "第" + String(i + 1).padStart(2, "0") +
           "段，沿着石阶走到湖边，记下风从哪一面来。").join("\\n\\n") + "\\n\\n回家了。";
         shareBody.dispatchEvent(new Event("input", {bubbles: true}));
@@ -332,6 +345,8 @@ async def check_share_pdf(ws, counter, tmp):
     assert pages > 1 and "回家了。" in text and "青禾" in text and "经编辑" in text
     assert "就把书再翻出来1" in text and "1找到了。" in text
     assert "书在第二层" not in text and "下回找颜色" not in text
+    assert text.count("甲") == 1800
+    check_paragraph_positions(edited)
     for i in range(1, 65):
         assert text.count(f"第{i:02}段") == 1, i
     if await evaluate(ws, counter, "shareDialog.open"):
@@ -349,6 +364,27 @@ async def check_share_pdf(ws, counter, tmp):
         await click(ws, counter, "#shareCancel")
     await click(ws, counter, "#btnNext")
     await wait_ready(ws, counter)
+
+
+def check_paragraph_positions(file):
+    # Use the downloaded text layer to measure typesetting in PDF points.
+    positions = {}
+    wrapped = []
+    for i, page in enumerate(PdfReader(file).pages):
+        def collect(text, cm, tm, font, size):
+            value = text.strip()
+            if value in ("我眼中的她", "【这几天】", "回家了。"):
+                positions[value] = tm[4]
+            if value and set(value) == {"甲"}:
+                wrapped.append((i, tm[4], size))
+        page.extract_text(visitor_text=collect)
+    margin = positions["【这几天】"]
+    assert positions["我眼中的她"] == margin
+    assert wrapped[0][0] < wrapped[-1][0], "长段落应跨页"
+    indent = 2 * wrapped[0][2]
+    assert abs(wrapped[0][1] - margin - indent) < 0.01, "已有全角空格的段落只缩进一次"
+    assert abs(positions["回家了。"] - margin - indent) < 0.01
+    assert all(abs(x - margin) < 0.01 for _, x, _ in wrapped[1:]), "折行与跨页续行顶格"
 
 
 async def check_share_navigation(ws, counter):
@@ -419,6 +455,7 @@ async def check_mobile_reader(ws, counter):
     await wait_for(ws, counter, "btnToc.getAttribute('aria-expanded') === 'false'")
     await click(ws, counter, ".ann-badge", touch=True)
     await wait_for(ws, counter, "document.querySelector('.ann-card').getBoundingClientRect().width > 0")
+    await check_annotation_labels(ws, counter, [1])
     fits = await evaluate(ws, counter, """(() => {
       const card = document.querySelector('.ann-card'), box = card.getBoundingClientRect();
       const inside = document.elementFromPoint(box.left + 5, box.bottom - 5);
