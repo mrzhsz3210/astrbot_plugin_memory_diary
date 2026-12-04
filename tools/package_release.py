@@ -14,7 +14,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 ROOT_FILES = (
-    "ARCHITECTURE.md", "CHANGELOG.md", "LICENSE", "README.md", "_conf_schema.json",
+    "ARCHITECTURE.md", "CHANGELOG.md", "README.md", "_conf_schema.json",
     "logo.png", "main.py", "metadata.yaml", "requirements.txt", "admin-guide.md", "user-guide.md",
 )
 VIEW_FILES = ("views/diary-book/index.html", "views/diary-book/app.js", "views/diary-book/style.css")
