@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>记忆日记 · 日记本</title>
     <link rel="stylesheet" href="./style.css?v=reading-page" />
+    <link rel="stylesheet" href="./share.css" />
   </head>
   <body>
     <header id="topbar">
@@ -130,7 +131,10 @@
         <div class="page page-right" id="pageRight">
           <div class="page-inner" id="pageInner">
             <article class="reading-sheet">
-              <header id="diaryHeader" class="diary-header"></header>
+              <div class="reading-heading">
+                <header id="diaryHeader" class="diary-header"></header>
+                <button id="btnSharePage" type="button" class="ctl share-trigger" hidden>分享这一页</button>
+              </div>
               <div id="diaryBody" class="diary-body"></div>
             </article>
           </div>
@@ -175,6 +179,50 @@
 
     <div id="toast" class="toast" role="status" hidden></div>
 
+    <dialog id="shareDialog" aria-labelledby="shareTitle">
+      <header class="share-heading">
+        <div>
+          <h2 id="shareTitle">分享这一页</h2>
+          <p id="shareDate"></p>
+        </div>
+        <button id="shareCancel" type="button" class="ctl" autofocus>取消</button>
+      </header>
+      <div class="share-workspace">
+        <div class="share-controls">
+          <label for="shareBody">副本正文</label>
+          <p id="shareHint">可以删段或改字，日记原文会保留。分享前请检查正文、批注和配图里的人名等私人信息。</p>
+          <textarea id="shareBody" rows="9" autocomplete="off" aria-describedby="shareHint"></textarea>
+          <div id="shareNotesRow" hidden>
+            <label class="share-check"><input id="shareNotes" type="checkbox" />加入页边批注</label>
+            <span id="shareNoteCount"></span>
+          </div>
+          <div id="shareImageRow" hidden>
+            <label for="shareImage">配图</label>
+            <select id="shareImage"></select>
+          </div>
+          <label for="shareSignature">署名 <span>（选填）</span></label>
+          <input id="shareSignature" type="text" maxlength="80" autocomplete="off" placeholder="愿意分享的称呼" />
+          <button id="shareJump" type="button" class="ctl">查看 PDF 预览 ↓</button>
+        </div>
+        <section class="share-proof" aria-label="PDF 预览" tabindex="-1">
+          <div class="share-pagebar">
+            <span>A5 预览</span>
+            <nav aria-label="预览翻页">
+              <button id="sharePrev" type="button" class="ctl" aria-label="预览上一页">‹</button>
+              <span id="sharePageInfo" aria-live="polite"></span>
+              <button id="shareNext" type="button" class="ctl" aria-label="预览下一页">›</button>
+            </nav>
+          </div>
+          <canvas id="sharePreview" aria-label="当前 PDF 页预览"></canvas>
+        </section>
+      </div>
+      <footer class="share-actions">
+        <span id="shareStatus" role="status"></span>
+        <button id="shareDownload" type="button" class="ctl" disabled>下载 PDF</button>
+      </footer>
+    </dialog>
+    <script src="./share-layout.js"></script>
+    <script src="./share-editor.js"></script>
     <script type="module" src="./app.js?v=reading-page"></script>
   </body>
 </html>

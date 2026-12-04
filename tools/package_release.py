@@ -17,7 +17,11 @@ ROOT_FILES = (
     "ARCHITECTURE.md", "CHANGELOG.md", "README.md", "_conf_schema.json",
     "logo.png", "main.py", "metadata.yaml", "requirements.txt", "admin-guide.md", "user-guide.md",
 )
-VIEW_FILES = ("views/diary-book/index.html", "views/diary-book/app.js", "views/diary-book/style.css")
+VIEW_FILES = tuple(
+    f"views/diary-book/{name}" for name in (
+        "index.html", "app.js", "style.css", "share-editor.js", "share-layout.js", "share.css",
+    )
+)
 MAX_ZIP_BYTES = 16 * 1024 * 1024
 
 

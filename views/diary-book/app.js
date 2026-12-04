@@ -15,9 +15,11 @@ let currentKey = "";
 let days = [];
 let dayIdx = -1;
 let loading = false;
-/* 插图回填的“代次”：每次真正替换正文前自增。图片请求是异步的，
+/* 阅读页的“代次”：发起翻页或重新上锁时自增。图片请求是异步的，
  * 返回时 token 或当前页不匹配说明用户已经翻页/换人，这张图必须丢弃。 */
 let viewToken = 0;
+let sharePage = null;
+let shareExpiry = null;
 /* 切用户 / 刷新目录的“代次”（与 viewToken 分开）：文件夹目录请求 await 回来时
  * 若代次已变，说明用户又切了人 / 点了刷新，这次结果必须放弃，否则旧用户的
  * 目录和正文会落到新用户身上。 */
@@ -330,6 +332,7 @@ function toast(msg, ms = 3000) {
  * 批量删除确认都必须用页面里的对话框，不能依赖原生弹窗。
  */
 let dialogResolve = null;
+let dialogIsCurrent = null;
 /* 确认型对话框（askConfirm）没有输入框，点「确定」不校验内容；
  * 每次 askDialog 打开都显式重设，密码 / QQ 输入框不会被上一次确认框影响。 */
 let dialogNeedsInput = true;
@@ -344,6 +347,7 @@ function closeDialog(value) {
   $("dialogMask").hidden = true;
   const resolve = dialogResolve;
   dialogResolve = null;
+  dialogIsCurrent = null;
   if (resolve) resolve(value);
 }
 
@@ -374,11 +378,13 @@ function askDialog({
   warning = "",
   confirm = false,
   danger = false,
+  isCurrent = null,
 }) {
   // 同时只允许一个对话框；新请求先把旧的按“取消”结束
   if (dialogResolve) closeDialog(null);
   return new Promise((resolve) => {
     dialogResolve = resolve;
+    dialogIsCurrent = isCurrent;
     dialogNeedsInput = !confirm;
     $("dialogTitle").textContent = title;
     $("dialogMsg").textContent = message;
@@ -451,6 +457,7 @@ function clearSessionToken(key = currentKey) {
   if (!key) return;
   delete sessionToken[key];
   delete sessionTokenExp[key];
+  if (key === currentKey && sharePage) invalidateShare();
 }
 
 /* 读接口的凭证参数：token 走 query `tk`（契约 3）。没有可用 token 时返回空对象，
@@ -460,7 +467,7 @@ function authParams() {
 }
 
 /* 主人 QQ 对话框（旧 zip 没有主人信息时用；unlock 接口用它验签/解析 owner） */
-async function askOwnerQq({ message, error = "", okText = "验签并解锁" }) {
+async function askOwnerQq({ message, error = "", okText = "验签并解锁", isCurrent = null }) {
   return askDialog({
     title: "确认日记主人",
     message,
@@ -468,6 +475,7 @@ async function askOwnerQq({ message, error = "", okText = "验签并解锁" }) {
     inputMode: "numeric",
     placeholder: "日记主人的 QQ 号",
     okText,
+    isCurrent,
   });
 }
 
@@ -499,8 +507,10 @@ function syncUserSelectLabels() {
  * 返回 true 表示 token 已就绪；false 表示用户取消或失败（提示已给出）。
  * needOwner=true 时先问主人 QQ（旧 zip 的说明里没有用户ID）。
  */
-async function acquireToken({ reason = "", needOwner = false, qq = "", intent = "打开" } = {}) {
+async function acquireToken({ reason = "", needOwner = false, qq = "", intent = "打开", isCurrent = () => true } = {}) {
   const key = currentKey;
+  const nav = navToken;
+  const active = () => key === currentKey && nav === navToken && isCurrent();
   if (!key) return false;
   let ownerQq = qq ? String(qq) : "";
   let error = "";
@@ -511,9 +521,11 @@ async function acquireToken({ reason = "", needOwner = false, qq = "", intent = 
         "这份旧日记的说明里没有主人 QQ（文件名是加密的、反推不出）。\n" +
         `请输入日记主人的 QQ 号：会用它全量验签，通过后才会${intent}。`,
       error: err,
+      isCurrent: active,
     });
   if (needOwner && !ownerQq) {
     const asked = await askQq();
+    if (!active()) return false;
     if (asked === null) {
       toast("已取消");
       return false;
@@ -529,10 +541,12 @@ async function acquireToken({ reason = "", needOwner = false, qq = "", intent = 
       try {
         silent = await bridge.apiPost(`unlock/${key}`, { qq: ownerQq });
       } catch (e) {
+        if (!active()) return false;
         const msg = e.message || "";
         if (!msg.includes("PASSWORD_REQUIRED") && !msg.includes("PASSWORD_WRONG")) {
           // QQ 验签不过 / 文件不存在等：重新问主人 QQ
           const asked = await askQq("QQ 号与日记签名对不上，请重新输入。");
+          if (!active()) return false;
           if (asked === null) {
             toast("已取消");
             return false;
@@ -543,6 +557,7 @@ async function acquireToken({ reason = "", needOwner = false, qq = "", intent = 
           continue;
         }
       }
+      if (!active()) return false;
       if (silent && silent.token) {
         setSessionToken(key, silent.token, silent.expires_in);
         // 没输密码就拿到令牌说明这份日记没有查看密码：只确认 owner，不动 protected
@@ -552,6 +567,7 @@ async function acquireToken({ reason = "", needOwner = false, qq = "", intent = 
       }
       if (silent && silent.need_owner) {
         const asked = await askQq();
+        if (!active()) return false;
         if (asked === null) {
           toast("已取消");
           return false;
@@ -569,7 +585,9 @@ async function acquireToken({ reason = "", needOwner = false, qq = "", intent = 
       password: true,
       placeholder: "4~32 位、不含空格",
       okText: "解锁",
+      isCurrent: active,
     });
+    if (!active()) return false;
     if (pw === null) {
       toast("已取消");
       return false;
@@ -579,6 +597,7 @@ async function acquireToken({ reason = "", needOwner = false, qq = "", intent = 
       const body = ownerQq ? { pw, qq: ownerQq } : { pw };
       r = await bridge.apiPost(`unlock/${key}`, body);
     } catch (e) {
+      if (!active()) return false;
       const msg = e.message || "";
       if (msg.includes("PASSWORD_WRONG")) {
         error = "密码不对，请重新输入。";
@@ -590,6 +609,7 @@ async function acquireToken({ reason = "", needOwner = false, qq = "", intent = 
         msg.includes("QQ 号与日记签名")
       ) {
         const asked = await askQq("QQ 号与日记签名对不上，请重新输入。");
+        if (!active()) return false;
         if (asked === null) {
           toast("已取消");
           return false;
@@ -602,8 +622,10 @@ async function acquireToken({ reason = "", needOwner = false, qq = "", intent = 
       toast(msg || "解锁失败");
       return false;
     }
+    if (!active()) return false;
     if (r && r.need_owner) {
       const asked = await askQq("QQ 号与日记签名对不上，请重新输入。");
+      if (!active()) return false;
       if (asked === null) {
         toast("已取消");
         return false;
@@ -628,40 +650,26 @@ async function acquireToken({ reason = "", needOwner = false, qq = "", intent = 
  * 1) 带上 query `tk`；2) 遇到 200 的 need_owner / need_password 时走页面内闸门
  *    换取 token 后重试；3) 旧口径的 403 PASSWORD_REQUIRED/PASSWORD_WRONG 同样
  *    清缓存凭证再询问。用户取消或无法通过时返回 null（toast 已给出）。 */
-async function gatedGet(endpoint, params = {}, { reason = "" } = {}) {
-  const request = () => bridge.apiGet(endpoint, { ...params, ...authParams() });
-  let r;
-  try {
-    r = await request();
-  } catch (e) {
-    const msg = e.message || "";
-    if (
-      !msg.includes("PASSWORD_REQUIRED") &&
-      !msg.includes("PASSWORD_WRONG")
-    ) {
-      throw e;
-    }
-    clearSessionToken(currentKey);
-    updateLockUI();
-    if (!(await acquireToken({ reason }))) return null;
-    return request();
-  }
+async function gatedGet(endpoint, params = {}, { reason = "", isCurrent = () => true } = {}) {
+  const key = currentKey;
+  const nav = navToken;
+  const active = () => key === currentKey && nav === navToken && isCurrent();
   for (let guard = 0; guard < 4; guard += 1) {
-    if (r && r.need_owner) {
-      clearSessionToken(currentKey);
-      updateLockUI();
-      if (!(await acquireToken({ needOwner: true, reason }))) return null;
-      r = await request();
-      continue;
+    if (!active()) return null;
+    let r;
+    try {
+      r = await bridge.apiGet(endpoint, { ...params, ...authParams() });
+    } catch (e) {
+      if (!active()) return null;
+      const msg = e.message || "";
+      if (!msg.includes("PASSWORD_REQUIRED") && !msg.includes("PASSWORD_WRONG")) throw e;
+      r = { need_password: true };
     }
-    if (r && r.need_password) {
-      clearSessionToken(currentKey);
-      updateLockUI();
-      if (!(await acquireToken({ reason }))) return null;
-      r = await request();
-      continue;
-    }
-    return r;
+    if (!active()) return null;
+    if (!(r && (r.need_owner || r.need_password))) return r;
+    clearSessionToken(key);
+    updateLockUI();
+    if (!(await acquireToken({ needOwner: Boolean(r.need_owner), reason, isCurrent: active }))) return null;
   }
   toast("读取失败：身份校验没有通过，请点「更多 → 刷新」重试", 5000);
   return null;
@@ -720,6 +728,8 @@ async function onLockClick() {
   if (tokenAlive(currentKey)) {
     // 重新上锁：只清本地凭证，已显示的内容保持（刷新/翻页后会重新要密码）
     clearSessionToken(currentKey);
+    viewToken += 1;
+    invalidateShare();
     updateLockUI();
     toast("已重新上锁，下次翻阅需要密码");
     return;
@@ -1050,6 +1060,7 @@ function applyAnnotations(annotations, tampered) {
   }
   if (!Array.isArray(annotations) || annotations.length === 0) return;
   const missed = [];
+  const matched = [];
   const usedAnchors = new Set();
   let ord = 0;
   for (const ann of annotations) {
@@ -1061,12 +1072,18 @@ function applyAnnotations(annotations, tampered) {
       const hit = findAnnAnchor(anchor);
       if (hit) {
         usedAnchors.add(anchor);
-        if (insertAnnMark(hit, anchor, ann, ord)) continue;
+        if (insertAnnMark(hit, anchor, ann, ord)) {
+          if (!tampered && typeof ann.note === "string" && ann.note.trim()) {
+            matched.push({ anchor, note: ann.note.trim() });
+          }
+          continue;
+        }
       }
     }
     missed.push({ ann });
   }
   if (missed.length) appendAnnMargin(missed);
+  return matched;
 }
 
 /* ---------- 日记插图：注入 DOM 后逐张异步回填 ----------
@@ -1150,7 +1167,7 @@ async function loadDiaryImages(day, token) {
       res = await gatedGet(
         `image/${currentKey}/${name}`,
         {},
-        { reason: "查看日记插图需要查看密码，请输入。" }
+        { reason: "查看日记插图需要查看密码，请输入。", isCurrent: () => isCurrentDiaryView(day, token) }
       );
     } catch (e) {
       console.warn("插图读取失败", name, e);
@@ -1169,6 +1186,9 @@ async function loadDiaryImages(day, token) {
     }
     if (res.found && res.image) {
       await applyDiaryImage(figure, alt, res);
+      if (isCurrentDiaryView(day, token) && $("shareDialog").open) {
+        window.DiaryShareEditor.updateImages(loadedShareImages());
+      }
     } else {
       markImageMissing(figure, alt, res.status);
     }
@@ -1234,6 +1254,7 @@ function showDiaryReadFailure(e) {
   navToken += 1;
   pendingDay = null;
   viewToken += 1; // 作废仍在路上的插图回填
+  invalidateShare();
   closeAnnCards();
   days = [];
   dayIdx = -1;
@@ -1248,6 +1269,8 @@ function showDiaryReadFailure(e) {
 
 /* 用户列表读取失败：首屏失败时不能只留一片空白，空舞台上给出可读的错误。 */
 function showUsersReadFailure(e) {
+  viewToken += 1;
+  invalidateShare();
   const msg = (e && e.message) || "";
   toast(msg || "读取用户列表失败，请点「更多 → 刷新」重试", 5000);
   $("book").hidden = true;
@@ -1263,6 +1286,7 @@ function showUsersReadFailure(e) {
 }
 
 async function loadUsers() {
+  invalidateShare();
   // 用户列表刷新可能换人 / 清空：旧勾选不能留到新用户的目录上
   clearSelectedDays();
   const r = await bridge.apiGet("users");
@@ -1325,6 +1349,7 @@ async function loadUsers() {
 async function loadDays() {
   // 目录整体刷新（切用户 / 刷新 / 删除成功）：勾选只对旧目录有意义，先清空
   navToken += 1;
+  invalidateShare();
   const nav = navToken;
   pendingDay = null;
   clearSelectedDays();
@@ -1414,8 +1439,56 @@ function entryDateParts(entry) {
   const dayTitle = `${Number(mm)} 月 ${Number(dd)} 日`;
   // 旧日记标签可能带时分，同一天的条目沿用原来的区分信息。
   const title = label.startsWith(iso) ? dayTitle + label.slice(iso.length) : (entry.label || dayTitle);
-  return { month: `${year} 年 ${Number(mm)} 月`, year, title, label, weekday: weekdayFormat.format(date) };
+  return { month: `${year} 年 ${Number(mm)} 月`, iso, year, title, label, weekday: weekdayFormat.format(date) };
 }
+
+function invalidateShare() {
+  sharePage = null;
+  clearTimeout(shareExpiry);
+  window.DiaryShareEditor?.close();
+  $("btnSharePage").hidden = true;
+  if (dialogIsCurrent && !dialogIsCurrent()) closeDialog(null);
+}
+
+function loadedShareImages() {
+  return Array.from($("diaryBody").querySelectorAll("figure.img-loaded img"))
+    .filter((img) => img.complete && img.naturalWidth > 0);
+}
+
+// Storage writes time-stamped separators which can contain group IDs. Older
+// diaries may be plain prose, including the author's own dashed headings.
+function shareBodyText(content) {
+  const text = content.replace(/\r\n?/g, "\n");
+  const archiveHeader = /^—— (?:当天 )?\d{2}:\d{2}(?: · | (?:记|补记|完整|简记|随笔)|（).+?——$/;
+  const clean = text.split("\n").map((line) => {
+    if (archiveHeader.test(line.trim())) return "";
+    // An inline illustration separates two text nodes in the reader.
+    // Keep that boundary in the editable prose, even when no image is shared.
+    return line.replace(IMAGE_MARKDOWN_RE, "\n\n");
+  }).join("\n");
+  return clean === text ? text : clean.replace(/\n{3,}/g, "\n\n").replace(/^\n+|\n+$/g, "");
+}
+
+$("btnSharePage").addEventListener("click", () => {
+  const snapshot = sharePage;
+  if (!snapshot || !snapshot.isCurrent()) {
+    invalidateShare();
+    toast("请重新解锁并翻开这一页，再分享。");
+    return;
+  }
+  const expires = sessionTokenExp[currentKey];
+  if (snapshot.protected && expires) {
+    clearTimeout(shareExpiry);
+    shareExpiry = setTimeout(() => {
+      if (snapshot !== sharePage) return;
+      const wasOpen = $("shareDialog").open;
+      invalidateShare();
+      updateLockUI();
+      if (wasOpen) toast("查看密码已到期，请重新解锁后分享。");
+    }, Math.max(0, expires - Date.now() - TOKEN_SKEW_MS));
+  }
+  window.DiaryShareEditor.open(snapshot.source, loadedShareImages(), snapshot.isCurrent);
+});
 
 function renderDayList() {
   const list = $("dayList");
@@ -1461,14 +1534,17 @@ $("dayList").addEventListener("change", onDayCheckChange);
 
 /* 读一天正文：带 token，遇到 need_owner（旧 zip）/need_password 时走页面内
  * 对话框换取 token 后重试（P3-7 契约 3）。返回响应或 null。 */
-async function fetchDayWithGates(dayStr) {
+async function fetchDayWithGates(dayStr, token) {
   return gatedGet(`day/${currentKey}/${dayStr}`, {}, {
     reason: "这份日记设了查看密码，请输入后翻阅。",
+    isCurrent: () => token === viewToken,
   });
 }
 
 async function showDay(i, animate = true) {
   if (i < 0 || i >= days.length) return;
+  const token = ++viewToken;
+  invalidateShare();
   updatePager(i);
   // 上一次翻页还在路上：记下最后一次，等它结束后再翻（旧实现直接 return，
   // 连按方向键时后几次按键会被静默丢掉）。
@@ -1477,32 +1553,37 @@ async function showDay(i, animate = true) {
     return;
   }
   const day = days[i];
+  const bookKey = currentKey;
   const nav = navToken;
   loading = true;
   inflightDay = i;
   // 请求下一篇前收起上篇的批注弹层。
   closeAnnCards();
   const page = $("pageRight");
+  const date = entryDateParts(day);
+  dayIdx = i;
+  $("diaryHeader").innerHTML =
+    (date.year ? `<span class="entry-year">${date.year}</span>` : "") +
+    `<h1 class="entry-date">${escapeHtml(date.title)}</h1>` +
+    (date.weekday ? `<span class="entry-weekday">${date.weekday}</span>` : "");
+  $("diaryBody").textContent = "正在读取日记…";
+  $("pageInfo").textContent = `第 ${days.length - i} / ${days.length} 页`;
+  renderDayListActive();
   try {
     if (animate) {
       page.classList.remove("turn");
       void page.offsetWidth; // 重启动画
       page.classList.add("turn");
     }
-    const r = await fetchDayWithGates(day.day);
+    const r = await fetchDayWithGates(day.day, token);
     // 等待（含密码/QQ 对话框）期间用户可能已切换用户或刷新目录：
     // 代次变了就放弃本次展示，避免旧内容配上新目录的标题/页码。
-    if (nav !== navToken) return;
-    if (!r) return; // 用户取消或校验失败，提示已在函数内给出
+    if (nav !== navToken || token !== viewToken) return;
+    if (!r) {
+      $("diaryBody").textContent = "这一天尚未解锁。请重新打开后阅读和分享。";
+      return;
+    }
     if (!days.includes(day)) return;
-    // 真正替换正文前递增 token：上一页还在路上的插图请求从此刻起一律作废
-    const token = (viewToken += 1);
-    dayIdx = i;
-    const date = entryDateParts(day);
-    $("diaryHeader").innerHTML =
-      (date.year ? `<span class="entry-year">${date.year}</span>` : "") +
-      `<h1 class="entry-date">${escapeHtml(date.title)}</h1>` +
-      (date.weekday ? `<span class="entry-weekday">${date.weekday}</span>` : "");
     $("pageInner").scrollTop = 0;
     if (r.tampered) {
       $("diaryBody").innerHTML =
@@ -1511,14 +1592,26 @@ async function showDay(i, animate = true) {
       $("diaryBody").innerHTML = renderContent(r.content || "（空白）");
       // 页边批注：翻页/切用户时随 innerHTML 整体替换，不需要额外清理；
       // 零批注且未验签失败时本函数不改动 DOM（契约 7.2）。
-      applyAnnotations(r.annotations || [], r.annotations_tampered);
+      const annotations = applyAnnotations(r.annotations || [], r.annotations_tampered) || [];
+      const body = typeof r.content === "string" ? shareBodyText(r.content) : "";
+      if (date.iso && body) {
+        const owner = users.find((user) => user.file_key === bookKey);
+        sharePage = {
+          protected: Boolean(owner?.protected),
+          isCurrent: () => bookKey === currentKey && nav === navToken && isCurrentDiaryView(day, token)
+            && Boolean(owner) && (!owner.protected || tokenAlive(bookKey)),
+          source: { date: date.iso, weekday: date.weekday, body, annotations },
+        };
+        $("btnSharePage").hidden = false;
+      }
       // 不 await：图片走异步回填，不阻塞翻页（大图 base64 可能很慢）
       void loadDiaryImages(day, token);
     }
-    $("pageInfo").textContent = `第 ${days.length - i} / ${days.length} 页`;
-    renderDayListActive();
   } catch (e) {
-    if (nav === navToken) toast(e.message || "读取失败");
+    if (nav === navToken && token === viewToken) {
+      $("diaryBody").textContent = "这一天读取失败，请重新打开后再分享。";
+      toast(e.message || "读取失败");
+    }
   } finally {
     loading = false;
     inflightDay = null;
@@ -2222,6 +2315,7 @@ $("fileInput").addEventListener("change", async (e) => {
 $("btnPrev").addEventListener("click", () => navigateDay(-1));
 $("btnNext").addEventListener("click", () => navigateDay(1));
 document.addEventListener("keydown", (e) => {
+  if ($("shareDialog").open) return;
   if (!document.getElementById("dialogMask").hidden) {
     if (e.key === "Escape") {
       e.preventDefault();

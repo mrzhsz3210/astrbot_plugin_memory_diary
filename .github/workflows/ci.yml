@@ -145,8 +145,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install aiohttp
-      - run: node --check views/diary-book/app.js
+      - run: python -m pip install aiohttp pypdf
+      - run: for file in views/diary-book/*.js; do node --check "$file"; done
       - name: 用运行器的 Google Chrome 验证阅读页
         env:
           CHROME_BIN: /usr/bin/google-chrome

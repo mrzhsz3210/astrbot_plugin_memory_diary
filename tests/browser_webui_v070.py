@@ -1,6 +1,6 @@
 """Chromium / Edge 阅读页回归，使用隔离的浏览器配置和模拟插件数据。
 
-运行（需要 Chrome、Chromium 或 Edge，以及 AstrBot 环境中的 aiohttp）：
+运行（需要 Chrome、Chromium 或 Edge，以及测试依赖 aiohttp、pypdf）：
     <带 AstrBot 依赖的 python> tests/browser_webui_v070.py
 可通过 CHROME_BIN 指定浏览器可执行文件。
 """
@@ -20,6 +20,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import aiohttp
+from pypdf import PdfReader
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,7 +55,8 @@ window.AstrBotPluginView = {
     if (endpoint.startsWith("day/")) {
       if (!endpoint.endsWith("/20261128")) return {content: "没有批注的旧日记。"};
       return {
-        content: "书在第二层，靠窗那一头。\n\n就把书再翻出来。\n![绿皮书](images/book.png)",
+        content: "—— 09:30 · 完整 · 写于群聊 · 群:GROUP_PRIVATE_CANARY ——\n\n书在第二层，靠窗那一头。\n\n就把书再翻出来。\n![绿皮书](images/book.png)",
+        tk: "TOKEN_PRIVATE_CANARY", owner: "3100000827", internal_id: "BOOK_PRIVATE_CANARY",
         annotations: [
           {id: "note-1", anchor: "书在第二层", note: "下回找颜色，记得先去书架。".repeat(80)},
           {id: "note-2", anchor: "就把书再翻出来", note: "找到了。"}
@@ -255,7 +257,156 @@ async def check_desktop_reader(ws, counter):
     await wait_ready(ws, counter)
 
 
+async def download_share(ws, counter, directory):
+    directory.mkdir()
+    await call(ws, counter, "Browser.setDownloadBehavior", {
+        "behavior": "allow", "downloadPath": str(directory),
+    })
+    await wait_for(ws, counter, "shareDialog.open && !shareDownload.disabled")
+    await click(ws, counter, "#shareDownload")
+    deadline = time.monotonic() + 25
+    while time.monotonic() < deadline:
+        for file in directory.glob("*.pdf"):
+            if file.read_bytes().rstrip().endswith(b"%%EOF"):
+                return file
+        await asyncio.sleep(0.1)
+    raise AssertionError("点击下载后没有收到完整的 PDF")
+
+
+def read_share_pdf(file):
+    reader = PdfReader(file, strict=True)
+    for page in reader.pages:
+        assert abs(float(page.mediabox.width) - 148 * 72 / 25.4) < 0.1
+        assert abs(float(page.mediabox.height) - 210 * 72 / 25.4) < 0.1
+    text = "".join("".join(page.extract_text().split()) for page in reader.pages)
+    raw = file.read_bytes()
+    for marker in ("3100000827", "GROUP_PRIVATE_CANARY", "BOOK_PRIVATE_CANARY", "TOKEN_PRIVATE_CANARY",
+                   "0123456789abcdef", "note-1", "note-2", "user_key.txt", "images/book.png"):
+        assert marker not in text + file.name + str(reader.metadata), marker
+        assert marker.encode() not in raw, marker
+    assert not reader.attachments
+    assert "MemoryDiary·记忆日记" in text, text[-200:]
+    return text, len(reader.pages)
+
+
+async def check_share_pdf(ws, counter, tmp):
+    await click(ws, counter, "#btnSharePage")
+    await wait_for(ws, counter, "shareDialog.open && !shareDownload.disabled")
+    assert await evaluate(ws, counter, """!shareNotes.checked && !shareSignature.value &&
+        !shareImage.value && !shareBody.value.includes("GROUP_PRIVATE_CANARY") &&
+        !shareBody.value.includes("images/")""")
+    await evaluate(ws, counter, "window.__plainPixels = sharePreview.toDataURL()")
+    await click(ws, counter, "#shareNotes")
+    assert await evaluate(ws, counter, "sharePreview.toDataURL() !== __plainPixels")
+    await click(ws, counter, "#shareNotes")
+    assert await evaluate(ws, counter, "sharePreview.toDataURL() === __plainPixels"), "关闭批注应恢复无角标、无下划线的纸页"
+    await click(ws, counter, "#shareNotes")
+    await evaluate(ws, counter, """shareImage.value = shareImage.options[1].value;
+        shareImage.dispatchEvent(new Event("change", {bubbles: true}))""")
+    two_notes = await download_share(ws, counter, tmp / "two-notes")
+    text, pages = read_share_pdf(two_notes)
+    assert "书在第二层" in text and "就把书再翻出来" in text and "找到了。" in text
+    # A footnote can continue across an intervening folio and page heading.
+    assert text.count("颜") == text.count("架") == 80
+    assert "书在第二层1" in text and "就把书再翻出来2" in text
+    assert pages > 1
+
+    # Reopen even if a future UI chooses to close immediately after downloading.
+    if not await evaluate(ws, counter, "shareDialog.open"):
+        await click(ws, counter, "#btnSharePage")
+        await click(ws, counter, "#shareNotes")
+    await evaluate(ws, counter, """shareBody.value = "就把书再翻出来。\\n\\n" +
+        Array.from({length: 64}, (_, i) => "第" + String(i + 1).padStart(2, "0") +
+          "段，沿着石阶走到湖边，记下风从哪一面来。").join("\\n\\n") + "\\n\\n回家了。";
+        shareBody.dispatchEvent(new Event("input", {bubbles: true}));
+        shareSignature.value = "青禾";
+        shareSignature.dispatchEvent(new Event("input", {bubbles: true}));""")
+    await wait_for(ws, counter, "!shareDownload.disabled && !shareNext.disabled")
+    first_pixels = await evaluate(ws, counter, "sharePreview.toDataURL()")
+    await click(ws, counter, "#shareNext")
+    assert not await evaluate(ws, counter, "sharePrev.disabled")
+    assert first_pixels != await evaluate(ws, counter, "sharePreview.toDataURL()")
+    await click(ws, counter, "#sharePrev")
+    edited = await download_share(ws, counter, tmp / "edited")
+    text, pages = read_share_pdf(edited)
+    assert pages > 1 and "回家了。" in text and "青禾" in text and "经编辑" in text
+    assert "就把书再翻出来1" in text and "1找到了。" in text
+    assert "书在第二层" not in text and "下回找颜色" not in text
+    for i in range(1, 65):
+        assert text.count(f"第{i:02}段") == 1, i
+    if await evaluate(ws, counter, "shareDialog.open"):
+        await click(ws, counter, "#shareCancel")
+    assert await evaluate(ws, counter, "diaryBody.textContent.includes('书在第二层')")
+
+    await click(ws, counter, "#btnPrev")
+    await wait_for(ws, counter, "diaryBody.textContent.includes('没有批注的旧日记')")
+    await click(ws, counter, "#btnSharePage")
+    plain = await download_share(ws, counter, tmp / "plain")
+    text, pages = read_share_pdf(plain)
+    assert pages == 1 and "没有批注的旧日记。" in text and "星期六" in text
+    assert "青禾" not in text and "找到了" not in text and "群:" not in text
+    if await evaluate(ws, counter, "shareDialog.open"):
+        await click(ws, counter, "#shareCancel")
+    await click(ws, counter, "#btnNext")
+    await wait_ready(ws, counter)
+
+
+async def check_share_navigation(ws, counter):
+    # Both books have the same date. Hold the first book's picture until the
+    # second book is already open in the editor.
+    await evaluate(ws, counter, """window.__originalGet = AstrBotPluginView.apiGet;
+      AstrBotPluginView.apiGet = async (endpoint, params) => {
+        if (endpoint.startsWith("image/0123456789abcdef/"))
+          await new Promise(resolve => { window.__finishOldImage = resolve; });
+        if (endpoint === "days/fedcba9876543210")
+          return {days: [{day: "20261128", label: "2026-11-28"}]};
+        if (endpoint.startsWith("day/fedcba9876543210/"))
+          return {content: "另一本同日的橘子。"};
+        return __originalGet(endpoint, params);
+      };""")
+    await click(ws, counter, "#btnPrev")
+    await wait_for(ws, counter, "diaryBody.textContent.includes('旧日记')")
+    await click(ws, counter, "#btnNext")
+    await wait_for(ws, counter, "!!window.__finishOldImage && !btnSharePage.hidden")
+    await click(ws, counter, "#btnSharePage")
+    await wait_for(ws, counter, "shareDialog.open")
+    await evaluate(ws, counter, """userSelect.value = "fedcba9876543210";
+        userSelect.dispatchEvent(new Event("change"))""")
+    await wait_for(ws, counter, "!shareDialog.open && diaryBody.textContent.includes('另一本同日')")
+    await click(ws, counter, "#btnSharePage")
+    await evaluate(ws, counter, "__finishOldImage()")
+    await wait_for(ws, counter, "!shareDownload.disabled")
+    assert await evaluate(ws, counter, """shareBody.value === "另一本同日的橘子。" &&
+        shareImageRow.hidden && shareNotesRow.hidden""")
+    await click(ws, counter, "#shareCancel")
+
+    # A late body must not arm the share action on a failed/locked page.
+    await evaluate(ws, counter, """AstrBotPluginView.apiGet = async (endpoint, params) => {
+        if (endpoint.endsWith("/20261107"))
+          return await new Promise(resolve => { window.__finishOldDay = resolve; });
+        if (endpoint.endsWith("/20261128") && window.__tamperNext) return {tampered: true};
+        return __originalGet(endpoint, params);
+      };
+      userSelect.value = "0123456789abcdef"; userSelect.dispatchEvent(new Event("change"))""")
+    await wait_ready(ws, counter)
+    await click(ws, counter, "#btnPrev")
+    await wait_for(ws, counter, "!!window.__finishOldDay && (btnSharePage.disabled || btnSharePage.hidden)")
+    await evaluate(ws, counter, """window.__tamperNext = true;
+        document.querySelector('.day-button').click(); __finishOldDay({content:"过时的正文"});""")
+    await wait_for(ws, counter, "diaryBody.textContent.includes('验签失败')")
+    assert await evaluate(ws, counter, "!shareDialog.open && (btnSharePage.hidden || btnSharePage.disabled)")
+    await evaluate(ws, counter, "AstrBotPluginView.apiGet = __originalGet; document.querySelector('.day-button').click()")
+    await wait_ready(ws, counter)
+
+
 async def check_mobile_reader(ws, counter):
+    await click(ws, counter, "#btnSharePage", touch=True)
+    await wait_for(ws, counter, "shareDialog.open && !shareDownload.disabled")
+    await click(ws, counter, "#shareJump", touch=True)
+    assert await evaluate(ws, counter, """shareDialog.scrollWidth <= shareDialog.clientWidth + 1 &&
+        sharePreview.getBoundingClientRect().width > 240 &&
+        sharePreview.getBoundingClientRect().right <= innerWidth + 1""")
+    await click(ws, counter, "#shareCancel", touch=True)
     await click(ws, counter, "#btnToc")
     await click(ws, counter, "#btnSelectDays")
     await click(ws, counter, ".day-check")
@@ -345,6 +496,8 @@ async def run_browser_test():
                 await call(ws, counter, "Page.navigate", {"url": url})
                 await wait_ready(ws, counter)
                 await check_desktop_reader(ws, counter)
+                await check_share_pdf(ws, counter, tmp)
+                await check_share_navigation(ws, counter)
                 await check_delete_feedback(ws, counter)
 
                 state = await evaluate(ws, counter, """(function(){
@@ -507,6 +660,7 @@ async def run_browser_test():
                 print(json.dumps({
                     "desktop_reader": "passed",
                     "mobile_reader": "passed",
+                    "share_pdf": "passed",
                     "fold": "passed",
                     "themes": all_styles,
                     "save_failure": "passed",

@@ -57,6 +57,12 @@ main.py                         插件注册 + 组装 + @filter.* 入口薄壳�
     └── core.py                 MemoryDiaryCore：组合上述 mixin，管理内存状态/生命周期
 ```
 
+日记本视图在 `views/diary-book/`。阅读器 `app.js` 通过 bridge 读取已获准的篇目和图片。
+读者打开分享窗口后，`share-editor.js` 在内存中编辑副本并重新定位批注。
+`share-layout.js` 将日期、可见正文、所选插图、批注和署名排成 A5 页，预览和 PDF
+复用逐页绘制指令。PDF 的页图保存浏览器绘出的字形，同时从可见文字生成可搜索的文本层。
+这条路径不调用导出或备份接口。新增视图资源需同时登记在 `tools/package_release.py` 的 `VIEW_FILES`。
+
 类组合：`MemoryDiaryPlugin(CompanionBridgeMixin, CompanionEvidenceMixin, *AdapterMixins, MemoryDiaryCore, Star)`。
 适配层与存证领域 mixin 全部排在 `MemoryDiaryCore` 之前；`companion_evidence.py` 不 import AstrBot，
 也不被 `memory_diary/` 其他模块反向依赖。

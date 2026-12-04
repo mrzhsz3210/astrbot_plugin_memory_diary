@@ -58,7 +58,7 @@ async def smoke(archive):
             page = await web.get(entry_url)
             page.raise_for_status()
             assert "/api/plugin/page/bridge-sdk.js" in page.text, "Dashboard bridge missing"
-            for resource in ("app.js", "style.css"):
+            for resource in ("app.js", "style.css", "share-layout.js", "share-editor.js", "share.css"):
                 assert resource in page.text
                 asset = await web.get(urljoin(entry_url, resource))
                 asset.raise_for_status()
