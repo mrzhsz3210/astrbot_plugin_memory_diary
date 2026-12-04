@@ -25,6 +25,7 @@ from .web_note import WebNoteApiMixin
 from .web_material import WebMaterialApiMixin
 from .web_search import WebSearchApiMixin
 from .web_prefs import WebPrefsApiMixin
+from .web_share import WebShareApiMixin
 
 # 组合顺序：都排在 MemoryDiaryCore 之前（与拆分前"方法定义在主类上"的覆盖关系一致）。
 # LifecycleMixin.initialize 通过 super() 继续调用 MemoryDiaryCore.initialize。
@@ -44,6 +45,7 @@ AdapterMixins = (
     EventHooksMixin,
     WebDiaryApiMixin,
     WebExportApiMixin,
+    WebShareApiMixin,
     WebPrefsApiMixin,
     WebNoteApiMixin,
     WebMaterialApiMixin,

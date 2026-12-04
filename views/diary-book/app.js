@@ -1469,6 +1469,33 @@ function shareBodyText(content) {
   return clean === text ? text : clean.replace(/\n{3,}/g, "\n\n").replace(/^\n+|\n+$/g, "");
 }
 
+async function saveLocalShare(snapshot, blob, isCurrent) {
+  // The v4.29.3 upload bridge accepts only a file. POST keeps the view token
+  // and the already-rendered PDF together in the request body.
+  const pdf = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.slice(reader.result.indexOf(",") + 1));
+    reader.onerror = () => reject(new Error("读取预览文件失败，可使用浏览器下载。"));
+    reader.readAsDataURL(blob);
+  });
+  if (snapshot !== sharePage || !isCurrent()) throw new Error("预览已更改。");
+  try {
+    return await bridge.apiPost("share/local", {
+      file_key: snapshot.bookKey, day: snapshot.day, tk: sessionToken[snapshot.bookKey] || "", pdf,
+    });
+  } catch (error) {
+    const message = String(error?.message || "");
+    if (message.includes("REMOTE_PANEL")) {
+      throw new Error("此面板无法保存到本机，请使用浏览器下载。");
+    }
+    if (message.includes("PASSWORD_") || message.includes("403")) {
+      throw new Error("本机保存未获授权，请检查面板连接和日记的解锁状态。");
+    }
+    if (message.includes("413")) throw new Error("此文件超过上传上限，请使用浏览器下载。");
+    throw new Error("未收到本机保存确认。请先检查下载文件夹，也可以使用浏览器下载。");
+  }
+}
+
 $("btnSharePage").addEventListener("click", () => {
   const snapshot = sharePage;
   if (!snapshot || !snapshot.isCurrent()) {
@@ -1487,7 +1514,10 @@ $("btnSharePage").addEventListener("click", () => {
       if (wasOpen) toast("查看密码已到期，请重新解锁后分享。");
     }, Math.max(0, expires - Date.now() - TOKEN_SKEW_MS));
   }
-  window.DiaryShareEditor.open(snapshot.source, loadedShareImages(), snapshot.isCurrent);
+  window.DiaryShareEditor.open(snapshot.source, loadedShareImages(), snapshot.isCurrent, {
+    capabilities: () => bridge.apiGet("share/capabilities"),
+    save: (blob, isCurrent) => saveLocalShare(snapshot, blob, isCurrent),
+  });
 });
 
 function renderDayList() {
@@ -1597,6 +1627,7 @@ async function showDay(i, animate = true) {
       if (date.iso && body) {
         const owner = users.find((user) => user.file_key === bookKey);
         sharePage = {
+          bookKey, day: day.day,
           protected: Boolean(owner?.protected),
           isCurrent: () => bookKey === currentKey && nav === navToken && isCurrentDiaryView(day, token)
             && Boolean(owner) && (!owner.protected || tokenAlive(bookKey)),

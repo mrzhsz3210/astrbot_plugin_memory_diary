@@ -218,7 +218,14 @@
       </div>
       <footer class="share-actions">
         <span id="shareStatus" role="status"></span>
-        <button id="shareDownload" type="button" class="ctl" disabled>下载 PDF</button>
+        <div class="share-save-buttons">
+          <button id="shareSaveLocal" type="button" class="ctl" hidden disabled>保存 PDF 并打开位置</button>
+          <button id="shareDownload" type="button" class="ctl share-primary" disabled>浏览器下载 PDF</button>
+        </div>
+        <div id="shareResult" role="status" hidden>
+          <span id="shareResultMessage"></span>
+          <code id="shareSavedPath" hidden></code>
+        </div>
       </footer>
     </dialog>
     <script src="./share-layout.js"></script>

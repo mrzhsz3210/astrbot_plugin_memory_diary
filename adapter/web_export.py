@@ -178,7 +178,7 @@ class WebExportApiMixin:
         return not forwarded or forwarded in self._WEB_LOOPBACKS
 
     @staticmethod
-    def _open_file_location(target: Path) -> None:
+    def _open_file_location(target: Path) -> bool:
         """在本机文件管理器中打开并选中文件（失败只记日志，不影响已保存文件）。"""
         try:
             if os.name == "nt":
@@ -189,12 +189,18 @@ class WebExportApiMixin:
                 subprocess.Popen(["xdg-open", str(target.parent)])
         except Exception as e:
             logger.warning(f"[memory_diary] 打开文件位置失败（文件已保存）: {e}")
+            return False
+        return True
+
+    @staticmethod
+    def _local_download_directory() -> Path:
+        home = Path.home()
+        downloads = home / "Downloads"
+        return downloads if downloads.is_dir() else home
 
     def _save_bundle_to_downloads(self, bundle: Path) -> Path:
         """把临时包移到本机「下载」文件夹（重名自动加序号），并打开文件位置。"""
-        downloads = Path.home() / "Downloads"
-        if not downloads.is_dir():
-            downloads = Path.home()
+        downloads = self._local_download_directory()
         target = downloads / bundle.name
         n = 1
         while target.exists():

@@ -40,6 +40,10 @@ class WebDiaryApiMixin:
                 "[memory_diary] 当前 AstrBot 版本不支持插件可视化视图，日记本页面不可用"
             )
             return
+        reg(f"/{PLUGIN_NAME}/share/capabilities", self.web_share_capabilities, ["GET"],
+            "日记本：本次面板访问是否可保存分享 PDF 到本机")
+        reg(f"/{PLUGIN_NAME}/share/local", self.web_share_local, ["POST"],
+            "日记本：保存已预览的分享 PDF 并打开文件位置")
         reg(f"/{PLUGIN_NAME}/users", self.web_list_users, ["GET"],
             "日记本：列出有日记的用户")
         reg(f"/{PLUGIN_NAME}/days/<file_key>", self.web_list_days, ["GET"],

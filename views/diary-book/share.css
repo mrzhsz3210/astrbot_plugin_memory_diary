@@ -78,9 +78,14 @@
   box-shadow: 0 2px 8px var(--shadow);
 }
 #sharePreview[hidden], #shareJump { display: none; }
-.share-actions { border-top: 1px solid var(--line); }
+.share-actions { flex-wrap: wrap; border-top: 1px solid var(--line); }
+.share-save-buttons { display: flex; gap: 8px; flex-wrap: wrap; margin-inline-start: auto; }
+.share-save-buttons .ctl { padding: 9px 12px; border: 1px solid var(--line); }
+.share-save-buttons .share-primary { background: var(--ink); color: var(--paper); }
+.share-save-buttons .share-primary:hover:not(:disabled) { background: var(--ink); filter: brightness(1.15); }
+#shareResult { flex-basis: 100%; overflow-wrap: anywhere; font-size: 13px; line-height: 1.45; }
+#shareSavedPath:not([hidden]) { display: block; margin-top: 3px; user-select: all; font-size: 13px; }
 #shareStatus { color: var(--ink-soft); font-size: 13px; }
-#shareDownload { flex: none; background: var(--ink); color: var(--paper); padding: 9px 20px; }
 @media (min-width: 651px) {
   .share-proof {
     display: grid;

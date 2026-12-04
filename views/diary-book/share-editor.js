@@ -1,4 +1,5 @@
-/* A draft lives only while the dialog is open. No bridge calls or storage. */
+/* A draft lives only while the dialog is open. The reader supplies the
+ * authenticated save action for the page that opened this dialog. */
 window.DiaryShareEditor = (() => {
   const byId = (id) => document.getElementById(id);
   const dialog = byId("shareDialog");
@@ -8,6 +9,7 @@ window.DiaryShareEditor = (() => {
   const imageSelect = byId("shareImage");
   const canvas = byId("sharePreview");
   const download = byId("shareDownload");
+  const saveLocal = byId("shareSaveLocal");
   const status = byId("shareStatus");
   let draft = null;
   let pictures = [];
@@ -15,6 +17,9 @@ window.DiaryShareEditor = (() => {
   let page = 0;
   let revision = 0;
   let fileUrl = "";
+  let fileBlob = null;
+  let savingRevision = -1;
+  let savedRevision = -1;
   let timer = null;
 
   // Match the first free occurrence, in the same order as the reader.
@@ -39,18 +44,38 @@ window.DiaryShareEditor = (() => {
     return notes;
   }
 
+  function showResult(message = "", path = "") {
+    byId("shareResultMessage").textContent = message;
+    byId("shareSavedPath").textContent = path;
+    byId("shareSavedPath").hidden = !path;
+    byId("shareResult").hidden = !message;
+  }
+
+  function updateSaveButtons() {
+    const local = Boolean(draft?.localLimit);
+    const tooLarge = local && fileBlob && fileBlob.size > draft.localLimit;
+    saveLocal.hidden = !local;
+    saveLocal.disabled = !fileBlob || !local || tooLarge || savingRevision === revision || savedRevision === revision;
+    saveLocal.classList.toggle("share-primary", local && !tooLarge);
+    download.classList.toggle("share-primary", !local || Boolean(tooLarge));
+    download.disabled = !fileBlob;
+    if (tooLarge) status.textContent = "此 PDF 超过本机保存上限，可使用浏览器下载。";
+  }
+
   function invalidateFile() {
     revision += 1;
     clearTimeout(timer);
-    download.disabled = true;
+    fileBlob = null;
+    showResult();
+    updateSaveButtons();
     if (fileUrl) URL.revokeObjectURL(fileUrl);
     fileUrl = "";
   }
 
   function close() {
+    draft = null;
     invalidateFile();
     if (dialog.open) dialog.close();
-    draft = null;
     layout = null;
     pictures = [];
     body.value = "";
@@ -111,8 +136,9 @@ window.DiaryShareEditor = (() => {
         const blob = await proof.pdfBlob(isCurrent);
         if (!isCurrent()) return;
         fileUrl = URL.createObjectURL(blob);
-        download.disabled = false;
-        status.textContent = `共 ${proof.pageCount} 页 · 可下载`;
+        fileBlob = blob;
+        status.textContent = `共 ${proof.pageCount} 页`;
+        updateSaveButtons();
       } catch {
         if (isCurrent()) status.textContent = "文件生成失败，请缩短正文或移除配图后重试。";
       }
@@ -133,9 +159,18 @@ window.DiaryShareEditor = (() => {
     if (previous && selected < 0) refresh();
   }
 
-  function open(source, images, isCurrent) {
+  function open(source, images, isCurrent, { capabilities, save }) {
     close();
-    draft = { ...source, isCurrent };
+    draft = { ...source, isCurrent, save, localLimit: 0 };
+    const opened = draft;
+    // Browsers can download even if the host lacks the local-save API.
+    capabilities().then((info) => {
+      if (opened !== draft || !isCurrent()) return;
+      if (info?.local_save === true && Number.isSafeInteger(info.max_pdf_bytes) && info.max_pdf_bytes > 0) {
+        draft.localLimit = info.max_pdf_bytes;
+        updateSaveButtons();
+      }
+    }).catch(() => {});
     page = 0;
     body.value = source.body;
     byId("shareDate").textContent = `${source.date} · ${source.weekday}`;
@@ -161,6 +196,31 @@ window.DiaryShareEditor = (() => {
   });
   byId("shareCancel").addEventListener("click", close);
   dialog.addEventListener("cancel", (event) => { event.preventDefault(); close(); });
+  saveLocal.addEventListener("click", async () => {
+    if (saveLocal.disabled || !draft?.isCurrent()) return;
+    const current = revision;
+    const isCurrent = () => current === revision && draft && draft.isCurrent();
+    savingRevision = current;
+    updateSaveButtons();
+    showResult("正在保存到本机下载文件夹…");
+    try {
+      const result = await draft.save(fileBlob, isCurrent);
+      if (!isCurrent()) return;
+      if (!result || typeof result.saved_to !== "string" || !result.saved_to) {
+        throw new Error("没有收到保存路径，请检查本机下载文件夹。");
+      }
+      savedRevision = current;
+      showResult(result.revealed ? "已保存，已请求文件管理器打开保存位置。" : "已保存，但未能打开文件位置。请按下方路径找到文件。", result.saved_to);
+    } catch (error) {
+      if (isCurrent()) showResult(error.message || "未收到本机保存结果，请检查下载文件夹或使用浏览器下载。");
+    } finally {
+      if (savingRevision === current) {
+        savingRevision = -1;
+        updateSaveButtons();
+      }
+    }
+  });
+
   download.addEventListener("click", () => {
     if (!draft || !draft.isCurrent() || !fileUrl) return;
     const link = document.createElement("a");
@@ -169,6 +229,9 @@ window.DiaryShareEditor = (() => {
     dialog.append(link);
     link.click();
     link.remove();
+    const message = `已请求下载「${link.download}」，可在浏览器的下载记录中查看。`;
+    if (savedRevision === revision) status.textContent = message;
+    else showResult(message);
   });
   window.addEventListener("pagehide", close);
   return { open, close, updateImages };

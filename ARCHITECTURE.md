@@ -25,6 +25,7 @@ main.py                         插件注册 + 组装 + @filter.* 入口薄壳�
 │   │                           on_llm_response（token 校准）
 │   ├── web_diary.py            日记本 Web：路由注册、密码闸、读日记/插图、导入、批量删除
 │   ├── web_export.py           日记本 Web：导出、一键备份、保存到本机下载目录
+│   ├── web_share.py            分享 PDF：本机能力检测，校验阅读权限后保存浏览器成品并打开位置
 │   ├── web_search.py           时间轴/筛选/证据搜索；web_material.py：素材管理
 │   ├── web_note.py             legacy /note；web_material.py：v2 /material
 │   └── web_prefs.py            日记本 Web：界面偏好、自定义纸张/背景板
@@ -61,7 +62,9 @@ main.py                         插件注册 + 组装 + @filter.* 入口薄壳�
 读者打开分享窗口后，`share-editor.js` 在内存中编辑副本并重新定位批注。
 `share-layout.js` 将日期、可见正文、所选插图、批注和署名排成 A5 页，预览和 PDF
 复用逐页绘制指令。PDF 的页图保存浏览器绘出的字形，同时从可见文字生成可搜索的文本层。
-这条路径不调用导出或备份接口。新增视图资源需同时登记在 `tools/package_release.py` 的 `VIEW_FILES`。
+浏览器下载直接使用成品 Blob。本机面板也可将同一份成品通过 bridge POST 到
+`web_share.py`，由实例复核本机来源、日记归属、查看权限和当日正文签名后写入下载目录。
+两种方式均独立于迁移包和备份。新增视图资源需同时登记在 `tools/package_release.py` 的 `VIEW_FILES`。
 
 类组合：`MemoryDiaryPlugin(CompanionBridgeMixin, CompanionEvidenceMixin, *AdapterMixins, MemoryDiaryCore, Star)`。
 适配层与存证领域 mixin 全部排在 `MemoryDiaryCore` 之前；`companion_evidence.py` 不 import AstrBot，

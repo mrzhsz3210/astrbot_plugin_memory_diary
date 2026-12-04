@@ -139,6 +139,10 @@ async def test_instantiation_uses_star_tools_data_dir_and_registers_web_apis():
             assert inst.ctx.registered_web_apis, "web APIs were not registered"
         routes = sorted(r[0] for r in base.ctx.registered_web_apis)
         routes_new = sorted(r[0] for r in new.ctx.registered_web_apis)
+        routes += [
+            "/astrbot_plugin_memory_diary/share/capabilities",
+            "/astrbot_plugin_memory_diary/share/local",
+        ]
         # v0.5.5 新增「一键备份」路由，baseline 侧补齐后再做差分比较
         routes += [
             "/astrbot_plugin_memory_diary/export_all",
@@ -170,6 +174,8 @@ async def test_instantiation_uses_star_tools_data_dir_and_registers_web_apis():
         handler_names += ["web_external_note"]
         # v0.6.2 P3-7 新增 web_unlock handler
         handler_names += ["web_unlock"]
+        # Local share PDF capabilities and saving a previewed file.
+        handler_names += ["web_share_capabilities", "web_share_local"]
         handler_names += [
             "web_external_material", "web_list_materials", "web_update_material", "web_search_diaries"
         ]

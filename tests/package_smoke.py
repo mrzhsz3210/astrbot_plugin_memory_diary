@@ -64,6 +64,8 @@ async def smoke(archive):
                 asset.raise_for_status()
                 assert asset.content
             prefix = f"/api/plug/{name}"
+            capabilities = checked_json(await web.get(f"{prefix}/share/capabilities"))
+            assert capabilities["local_save"] is True and capabilities["max_pdf_bytes"] > 0
             users = checked_json(await web.get(f"{prefix}/users"))["users"]
             assert len(users) == 1 and users[0]["owner"] == "428001"
             file_key = users[0]["file_key"]

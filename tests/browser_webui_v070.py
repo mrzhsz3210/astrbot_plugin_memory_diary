@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import functools
 import json
 import os
@@ -32,12 +33,15 @@ window.__saveBodies = [];
 window.__materialLoads = 0;
 window.__searchParams = null;
 window.__failSave = false;
+window.__localPanel = true;
+window.__localWrites = [];
 const removedDays = new Set();
 window.__trashDays = 7;
 window.__deleteError = "";
 window.AstrBotPluginView = {
   ready: async () => {},
   apiGet: async (endpoint, params = {}) => {
+    if (endpoint === "share/capabilities") return {local_save: __localPanel, max_pdf_bytes: 16777216};
     if (endpoint === "prefs") {
       const fallback = {font_size: 16, font_family: "kai", paper: "default", backdrop: "default", paper_theme: "warm"};
       return {prefs: JSON.parse(localStorage.getItem("diaryTestPrefs") || JSON.stringify(fallback)), brand: "测试"};
@@ -73,6 +77,10 @@ window.AstrBotPluginView = {
     return {found: false};
   },
   apiPost: async (endpoint, body) => {
+    if (endpoint === "share/local") {
+      __localWrites.push(body);
+      return await new Promise((resolve, reject) => { window.__finishLocal = {resolve, reject}; });
+    }
     if (endpoint === "delete_days") {
       if (window.__deleteError) throw new Error(window.__deleteError);
       const present = body.days.filter(day => !removedDays.has(day));
@@ -316,6 +324,8 @@ async def check_share_pdf(ws, counter, tmp):
     await evaluate(ws, counter, """shareImage.value = shareImage.options[1].value;
         shareImage.dispatchEvent(new Event("change", {bubbles: true}))""")
     two_notes = await download_share(ws, counter, tmp / "two-notes")
+    await wait_for(ws, counter, "shareResult.textContent.includes('下载') && shareResult.textContent.includes('.pdf')")
+    await check_local_save(ws, counter, two_notes)
     text, pages = read_share_pdf(two_notes)
     assert "书在第二层" in text and "就把书再翻出来" in text and "找到了。" in text
     # A footnote can continue across an intervening folio and page heading.
@@ -353,10 +363,12 @@ async def check_share_pdf(ws, counter, tmp):
         await click(ws, counter, "#shareCancel")
     assert await evaluate(ws, counter, "diaryBody.textContent.includes('书在第二层')")
 
+    await evaluate(ws, counter, "window.__localPanel = false")
     await click(ws, counter, "#btnPrev")
     await wait_for(ws, counter, "diaryBody.textContent.includes('没有批注的旧日记')")
     await click(ws, counter, "#btnSharePage")
     plain = await download_share(ws, counter, tmp / "plain")
+    assert await evaluate(ws, counter, "shareSaveLocal.hidden && shareDownload.classList.contains('share-primary')")
     text, pages = read_share_pdf(plain)
     assert pages == 1 and "没有批注的旧日记。" in text and "星期六" in text
     assert "青禾" not in text and "找到了" not in text and "群:" not in text
@@ -364,6 +376,39 @@ async def check_share_pdf(ws, counter, tmp):
         await click(ws, counter, "#shareCancel")
     await click(ws, counter, "#btnNext")
     await wait_ready(ws, counter)
+
+
+async def check_local_save(ws, counter, downloaded):
+    await wait_for(ws, counter, "!shareSaveLocal.hidden && !shareSaveLocal.disabled")
+    await click(ws, counter, "#shareSaveLocal")
+    await wait_for(ws, counter, "__localWrites.length === 1")
+    assert await evaluate(ws, counter, "shareSaveLocal.disabled")
+    await evaluate(ws, counter, "shareSaveLocal.click()")
+    sent = await evaluate(ws, counter, "__localWrites[0]")
+    assert sent["file_key"] == "0123456789abcdef" and sent["day"] == "20261128"
+    assert base64.b64decode(sent["pdf"], validate=True) == downloaded.read_bytes()
+    await evaluate(ws, counter, """__finishLocal.resolve({
+        saved_to: '/Downloads/记忆日记-2026-11-28.pdf', filename: '记忆日记-2026-11-28.pdf', revealed: false
+    })""")
+    await wait_for(ws, counter, "shareResult.textContent.includes('/Downloads/记忆日记-2026-11-28.pdf')")
+    assert await evaluate(ws, counter, "__localWrites.length === 1 && !shareResult.hidden")
+    assert await evaluate(ws, counter, "shareSaveLocal.disabled"), "同一预览已保存，重复点击不应再写一份"
+
+    # A delayed save acknowledgement must not replace the result of a newer edit.
+    await evaluate(ws, counter, """shareSignature.value = "第一份"; shareSignature.dispatchEvent(new Event("input"));""")
+    await wait_for(ws, counter, "!shareSaveLocal.disabled")
+    await click(ws, counter, "#shareSaveLocal")
+    await wait_for(ws, counter, "__localWrites.length === 2")
+    await evaluate(ws, counter, """window.__olderSave = __finishLocal;
+        shareSignature.value = "修订稿"; shareSignature.dispatchEvent(new Event("input"));""")
+    await wait_for(ws, counter, "!shareSaveLocal.disabled")
+    await click(ws, counter, "#shareSaveLocal")
+    await wait_for(ws, counter, "__localWrites.length === 3")
+    await evaluate(ws, counter, """__olderSave.resolve({saved_to: '/Downloads/stale.pdf', revealed: true})""")
+    assert await evaluate(ws, counter, "shareSaveLocal.disabled && !shareResult.textContent.includes('stale.pdf')")
+    await evaluate(ws, counter, """__finishLocal.reject(new Error("本机保存请求未完成"))""")
+    await wait_for(ws, counter, "!shareSaveLocal.disabled && !shareResult.hidden")
+    assert await evaluate(ws, counter, "!shareDownload.disabled && shareSignature.value === '修订稿'")
 
 
 def check_paragraph_positions(file):
