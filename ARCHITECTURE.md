@@ -40,6 +40,9 @@ main.py                         插件注册 + 组装 + @filter.* 入口薄壳�
     ├── service.py              会话历史 → 写作素材 → LLM 写作 → 保存、
     │                           上下文哨兵后台任务、token 校准（EWMA）、每天定时自动写日记
     ├── writing.py              DiaryResult 解析、不写决策、锚点校验与显式记忆识别（v0.7）
+    ├── mood_state.py           桌宠四轴计分规则、性格基线、幂等记账与标准快照转换
+    ├── chat_mood.py            AstrBot 对话提案的后台调用、生命周期和按场景取快照
+    ├── mood_style.py           标准快照到四档强度、单轴与复合文风提示的纯函数
     ├── current_self.py         交接信签名对象、滚段/整篇重写、活动锚点与原文归档
     ├── scope.py                MemoryScope、具体群隔离与单向共享（v0.7 收口）
     ├── search.py               统一证据检索、文档构建与线性回退

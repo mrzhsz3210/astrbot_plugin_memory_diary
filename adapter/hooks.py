@@ -5,6 +5,9 @@
 必须留在 main.py（AstrBot 按 ``handler.__module__`` 绑定 handler），这里只放实现。
 """
 
+import hashlib
+from uuid import uuid4
+
 from astrbot.api.event import AstrMessageEvent, filter as event_filter
 from astrbot.api.provider import ProviderRequest
 
@@ -21,6 +24,7 @@ from .compat import TextPart
 # 动态注册）。没有它就无法确认"这一轮请求真的成功了"，此时退回旧行为——交付即
 # 落位，避免"已注入"永远无法确认、每轮重复注入。
 _HAS_RESPONSE_HOOK = hasattr(event_filter, "on_llm_response")
+_MOOD_TURN = "memory_diary.chat_mood.turn"
 
 
 class EventHooksMixin:
@@ -179,6 +183,40 @@ class EventHooksMixin:
         if block != header:
             self._deliver_inject(req, block)
 
+    async def _prepare_mood_turn(self, event):
+        if not self._mood_settings().get("enabled") or event.get_extra(_MOOD_TURN) is not None:
+            return
+        sender = str(event.get_sender_id() or "")
+        text = strip_trailing_decorations(self._strip_invisible(event.message_str or "")).strip()
+        scope = str(scope_from_event(event))
+        if (not sender or sender == str(event.get_self_id()) or not text or text.startswith("/")
+                or self._is_op_command(text) or scope == "group:unknown"):
+            return
+        umo = event.unified_msg_origin
+        identity = await self._diary_identity(umo, sender)
+        message_id = getattr(getattr(event, "message_obj", None), "message_id", None)
+        token = str(message_id) if message_id not in (None, "") else uuid4().hex
+        turn = hashlib.sha256(f"{umo}\0{token}".encode()).hexdigest()
+        args = (identity, self._mood_scene(umo, scope), turn, umo, text[:1200])
+        if _HAS_RESPONSE_HOOK:
+            event.set_extra(_MOOD_TURN, args)
+        else:
+            # 早期 AstrBot 没有回复钩子，仍可从这轮真实用户发言提案。
+            event.set_extra(_MOOD_TURN, False)
+            self._schedule_mood_turn(*args, "")
+
+    def _observe_mood_reply(self, event, resp):
+        if not self._mood_settings().get("enabled"):
+            return
+        args = event.get_extra(_MOOD_TURN)
+        if (not args or getattr(resp, "role", "assistant") != "assistant"
+                or getattr(resp, "is_chunk", False) or getattr(resp, "tools_call_name", None)):
+            return
+        text = (getattr(resp, "completion_text", "") or "").strip()
+        if text:
+            event.set_extra(_MOOD_TURN, False)
+            self._schedule_mood_turn(*args, text[:1200])
+
     async def _handle_on_llm_request(self, event: AstrMessageEvent, req: ProviderRequest):
         """每次 LLM 请求前：新会话注入日记；同时执行上下文哨兵。（``main.on_llm_request`` 的实现）"""
         # 白名单外的用户：不注入日记、不跑上下文哨兵（"不给任何人写日记"的核心拦截点）
@@ -192,6 +230,10 @@ class EventHooksMixin:
                 f"[memory_diary] 白名单判定异常，按拒绝处理（fail-closed，本轮跳过）: {e}"
             )
             return
+        try:
+            await self._prepare_mood_turn(event)
+        except Exception as exc:
+            logger.warning(f"[memory_diary] 跳过本轮心情观察（{type(exc).__name__}）")
         await self._companion_maybe_register()
         # 0) /reset 代际识别（P0-1 修复 + 双保险）：
         # AstrBot 4.x 的 /reset 只清空 history、不换 conversation_id，
@@ -410,6 +452,10 @@ class EventHooksMixin:
 
     async def _handle_on_llm_response(self, event: AstrMessageEvent, resp):
         """拿到本次请求的真实 token 用量，对估算系数做 EWMA 自适应校准。（``main.on_llm_response`` 的实现）"""
+        try:
+            self._observe_mood_reply(event, resp)
+        except Exception as exc:
+            logger.warning(f"[memory_diary] 跳过本轮心情提案（{type(exc).__name__}）")
         try:
             # P2-12：拿到响应说明这一轮请求真的成功了，此刻才确认"本代际已注入"。
             # 这一步与校准开关无关，必须在 _calibration_enabled 判断之前执行。

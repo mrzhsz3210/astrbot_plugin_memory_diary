@@ -197,6 +197,40 @@
     "hint": "会追加到写日记的提示词末尾，例如：语气更温柔一些 / 多写一点她的日常小事；支持占位符 {persona_name}（渲染为当前会话的人格名），例如：请以{persona_name}的视角写日记",
     "default": ""
   },
+  "chat_mood": {
+    "description": "对话心情与日记文风",
+    "type": "object",
+    "default": { "enabled": false, "neuroticism": 2, "extraversion": 2, "agreeableness": 2 },
+    "items": {
+      "enabled": {
+        "description": "从聊天积累心情",
+        "type": "bool",
+        "default": false,
+        "hint": "开启后，每轮普通聊天最多增加一次后台模型调用。按当前用户、人格及场景积累喜怒哀惧，写日记时用于表达感受。无需安装桌宠。"
+      },
+      "neuroticism": {
+        "description": "神经质",
+        "type": "int",
+        "default": 2,
+        "slider": { "min": 1, "max": 5, "step": 1 },
+        "hint": "越高，负面心情反应越强、恢复越慢。"
+      },
+      "extraversion": {
+        "description": "外向性",
+        "type": "int",
+        "default": 2,
+        "slider": { "min": 1, "max": 5, "step": 1 },
+        "hint": "越高，平时的快乐基线与对开心事的反应越高。"
+      },
+      "agreeableness": {
+        "description": "宜人性",
+        "type": "int",
+        "default": 2,
+        "slider": { "min": 1, "max": 5, "step": 1 },
+        "hint": "越高，同一提案带来的怒气变化越小。"
+      }
+    }
+  },
   "no_write_alert_threshold": {
     "description": "连续不写日志提醒阈值",
     "type": "int",

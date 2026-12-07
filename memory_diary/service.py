@@ -51,6 +51,7 @@ from .errors import (
     DiaryTamperedError,
 )
 from .log import logger
+from .mood_style import MoodSnapshot, build_mood_style_profile
 from .scope import parse_scope, scope_from_event
 from .writing import (
     ensure_explicit_notes,
@@ -635,6 +636,7 @@ class ServiceMixin:
         requested_mode: str = "auto",
         from_auto: bool = False,
         scope: str = "",
+        mood_snapshot: MoodSnapshot | None = None,
     ):
         """调用 LLM 写日记并保存。返回 (diary_content, error_msg)。
 
@@ -942,6 +944,7 @@ class ServiceMixin:
             "brief": BRIEF_SYSTEM_PROMPT,
             "life": LIFE_SYSTEM_PROMPT,
         }[mode]
+        persona_block = ""
         if bool(self.config.get("use_persona", True)):
             persona_prompt = await self._get_persona_prompt(umo)
             if persona_prompt:
@@ -950,12 +953,22 @@ class ServiceMixin:
                     if mode == "full"
                     else "但上文的事实性要求不变（不编造、不重复）。"
                 )
-                system_prompt += (
+                persona_block = (
                     "\n\n【你的人设】\n"
                     f"{persona_prompt}\n\n"
                     '写日记时请保持这个人设的性格与口吻：以人设中的"我"来写，'
                     f"像人设本人写给未来的自己，{keep_req}"
                 )
+
+        if mood_snapshot is None:
+            mood_snapshot = await self._chat_mood_snapshot(sender_id, umo, write_scope)
+        mood = build_mood_style_profile(mood_snapshot, now=self._now().astimezone())
+        if mood.prompt_block:
+            # 三种模板都以独立的背景段开篇。人设和文风在前，原有的决策与格式要求在后。
+            intro, rules = system_prompt.split("\n\n", 1)
+            system_prompt = f"{intro}{persona_block}\n\n{mood.prompt_block}\n\n{rules}"
+        else:
+            system_prompt += persona_block
 
         result = None
         material_decisions = {}

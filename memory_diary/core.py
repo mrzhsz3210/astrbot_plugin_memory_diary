@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from .annotation import AnnotationMixin
 from .backup import BackupMixin
+from .chat_mood import ChatMoodMixin
 from .common import split_diary_identity, strip_invisible
 from .constants import PLUGIN_NAME, _STATE_CAP
 from .current_self import CurrentSelfMixin
@@ -28,6 +29,7 @@ from .trash import TrashMixin
 
 
 class MemoryDiaryCore(
+    ChatMoodMixin,
     StorageCryptoMixin,
     StorageMixin,
     TrashMixin,
@@ -112,6 +114,7 @@ class MemoryDiaryCore(
         self.data_dir = Path(data_dir) if data_dir is not None else (
             Path("data/plugin_data") / PLUGIN_NAME
         )
+        self._init_chat_mood()
         try:
             self.data_dir.mkdir(parents=True, exist_ok=True)
         except Exception as e:
@@ -336,6 +339,7 @@ class MemoryDiaryCore(
         # 先标终止并停后台定时任务，避免插件卸载后继续写日记/发通知；
         # 置 _terminated 后即使还有旧 handler 被派发，也不会再新建任务（窄窗口防泄漏）。
         self._terminated = True
+        await self._stop_chat_mood()
         task = getattr(self, "_auto_task", None)
         self._auto_task = None
         if task is not None and not task.done():

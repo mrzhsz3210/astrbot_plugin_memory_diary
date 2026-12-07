@@ -61,6 +61,7 @@ class FakeEvent:
         captured_dir: Path | None = None,
     ):
         self.message_str = message_str
+        self._extras = {}
         self._sender_id = sender_id
         self._sender_name = sender_name
         self._group_id = group_id
@@ -90,6 +91,12 @@ class FakeEvent:
 
     def get_group_id(self) -> str:
         return self._group_id
+
+    def get_extra(self, key, default=None):
+        return self._extras.get(key, default)
+
+    def set_extra(self, key, value):
+        self._extras[key] = value
 
     def get_self_id(self) -> str:
         return self._self_id

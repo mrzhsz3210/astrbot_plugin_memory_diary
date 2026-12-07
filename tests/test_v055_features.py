@@ -1082,7 +1082,7 @@ _CONF_README_ORDER = [
     "enable_auto_diary", "auto_diary_time", "auto_write_notify",
     "empty_diary_as_life",
     "max_full_diaries_per_day", "max_history_messages",
-    "group_history_multiplier", "write_min_ratio", "extra_instruction",
+    "group_history_multiplier", "write_min_ratio", "extra_instruction", "chat_mood",
     "no_write_alert_threshold", "current_self_enabled", "current_self_rewrite_every",
     # 10.7 隐私与安全
     "allowed_users", "show_diary_after_write", "persona_isolation",
@@ -1140,6 +1140,7 @@ _CONF_LABEL_PREFIXES = [
     ("群聊素材倍率", "group_history_multiplier"),
     ("手动写日记的最低上下文占用", "write_min_ratio"),
     ("写日记的附加要求", "extra_instruction"),
+    ("对话心情与日记文风", "chat_mood"),
     ("连续不写日志提醒阈值", "no_write_alert_threshold"),
     ("启用「当前的我」交接信", "current_self_enabled"),
     ("交接信每几篇整篇重写", "current_self_rewrite_every"),
