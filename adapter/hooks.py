@@ -19,6 +19,7 @@ from ..memory_diary.search import search_diaries
 from ..memory_diary.search_assist import has_explicit_history_reference, history_recall_query
 from ..memory_diary.token_estimator import estimate_text
 from .compat import TextPart
+from .mood_sources import event_mood_sources
 
 # P2-12：老版本 AstrBot 4.x 没有 on_llm_response 钩子（main.py 末尾按 hasattr
 # 动态注册）。没有它就无法确认"这一轮请求真的成功了"，此时退回旧行为——交付即
@@ -184,7 +185,8 @@ class EventHooksMixin:
             self._deliver_inject(req, block)
 
     async def _prepare_mood_turn(self, event):
-        if not self._mood_settings().get("enabled") or event.get_extra(_MOOD_TURN) is not None:
+        if (not self._mood_settings().get("enabled") or self._mood_policy() == "external"
+                or event.get_extra(_MOOD_TURN) is not None):
             return
         sender = str(event.get_sender_id() or "")
         text = strip_trailing_decorations(self._strip_invisible(event.message_str or "")).strip()
@@ -196,26 +198,43 @@ class EventHooksMixin:
         identity = await self._diary_identity(umo, sender)
         message_id = getattr(getattr(event, "message_obj", None), "message_id", None)
         token = str(message_id) if message_id not in (None, "") else uuid4().hex
-        turn = hashlib.sha256(f"{umo}\0{token}".encode()).hexdigest()
-        args = (identity, self._mood_scene(umo, scope), turn, umo, text[:1200])
+        turn_id = hashlib.sha256(f"{umo}\0{token}".encode()).hexdigest()
+        scene = self._mood_scene(umo, scope)
+        sources = self._event_mood_sources(event)
+        if sources is None or self._mood_store.has_turn(identity, scene, turn_id):
+            event.set_extra(_MOOD_TURN, False)
+            return
+        turn = self._start_mood_observation(identity, scene, turn_id, umo, text[:1200], sources)
         if _HAS_RESPONSE_HOOK:
-            event.set_extra(_MOOD_TURN, args)
+            event.set_extra(_MOOD_TURN, turn)
         else:
             # 早期 AstrBot 没有回复钩子，仍可从这轮真实用户发言提案。
             event.set_extra(_MOOD_TURN, False)
-            self._schedule_mood_turn(*args, "")
+            self._schedule_mood_turn(turn, "", sources)
+
+    def _event_mood_sources(self, event):
+        if self._mood_policy() == "independent":
+            return {}
+        return event_mood_sources(event, self._companion_find_star)
 
     def _observe_mood_reply(self, event, resp):
-        if not self._mood_settings().get("enabled"):
+        if not self._mood_settings().get("enabled") or self._mood_policy() == "external":
             return
-        args = event.get_extra(_MOOD_TURN)
-        if (not args or getattr(resp, "role", "assistant") != "assistant"
+        turn = event.get_extra(_MOOD_TURN)
+        if (not turn or getattr(resp, "role", "assistant") != "assistant"
                 or getattr(resp, "is_chunk", False) or getattr(resp, "tools_call_name", None)):
             return
         text = (getattr(resp, "completion_text", "") or "").strip()
         if text:
             event.set_extra(_MOOD_TURN, False)
-            self._schedule_mood_turn(*args, text[:1200])
+            sources = self._event_mood_sources(event)
+            if sources is None:
+                return
+            if self._mood_policy() != "independent":
+                for plugin, role in turn.initial_sources.items():
+                    if role == "primary" or plugin not in sources:
+                        sources[plugin] = role
+            self._schedule_mood_turn(turn, text[:1200], sources)
 
     async def _handle_on_llm_request(self, event: AstrMessageEvent, req: ProviderRequest):
         """每次 LLM 请求前：新会话注入日记；同时执行上下文哨兵。（``main.on_llm_request`` 的实现）"""

@@ -960,9 +960,10 @@ class ServiceMixin:
                     f"像人设本人写给未来的自己，{keep_req}"
                 )
 
+        gentle = False
         if mood_snapshot is None:
-            mood_snapshot = await self._chat_mood_snapshot(sender_id, umo, write_scope)
-        mood = build_mood_style_profile(mood_snapshot, now=self._now().astimezone())
+            mood_snapshot, gentle = await self._read_chat_mood(sender_id, umo, write_scope)
+        mood = build_mood_style_profile(mood_snapshot, now=self._now().astimezone(), gentle=gentle)
         if mood.prompt_block:
             # 三种模板都以独立的背景段开篇。人设和文风在前，原有的决策与格式要求在后。
             intro, rules = system_prompt.split("\n\n", 1)

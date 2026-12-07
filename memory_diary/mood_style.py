@@ -112,7 +112,8 @@ def _utc(value: datetime) -> datetime:
 
 
 def build_mood_style_profile(
-    snapshot: MoodSnapshot | None, now: datetime | None = None, half_life_hours: float = 6.0,
+    snapshot: MoodSnapshot | None, now: datetime | None = None, half_life_hours: float = 6.0, *,
+    gentle: bool = False,
 ) -> MoodStyleProfile:
     if snapshot is None:
         return _NEUTRAL
@@ -132,9 +133,9 @@ def build_mood_style_profile(
     if peak < 0.25:
         return _NEUTRAL
     intensity: IntensityTier = "mild"
-    if peak >= 0.75:
+    if not gentle and peak >= 0.75:
         intensity = "strong"
-    elif peak >= 0.50:
+    elif not gentle and peak >= 0.50:
         intensity = "moderate"
     gap = peak - runner_up
     composite = None

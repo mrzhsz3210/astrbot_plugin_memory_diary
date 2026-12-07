@@ -11,6 +11,7 @@ main.py                         插件注册 + 组装 + @filter.* 入口薄壳�
 │   │                           + resolve_data_dir()
 │   ├── lifecycle.py            启动清理：残留临时导出/备份包、插图临时文件、过期陪伴存证
 │   ├── companion_bridge.py     陪伴插件 v1 Provider 发现/注册/注销、read/write/summary 与私聊让位
+│   ├── mood_sources.py         读取本轮角色心情信号，区分外部主导与辅助影响
 │   ├── gate.py                 指令闸门：多 AI 防冲突、白名单一次性提示、参数解析/不可见字符
 │   ├── cmd_help_persona.py     /日记帮助、/形象
 │   ├── cmd_memo.py             /记一下、/查看备忘、/删除备忘

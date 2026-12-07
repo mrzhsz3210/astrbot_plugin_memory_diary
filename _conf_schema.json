@@ -200,13 +200,20 @@
   "chat_mood": {
     "description": "对话心情与日记文风",
     "type": "object",
-    "default": { "enabled": false, "neuroticism": 2, "extraversion": 2, "agreeableness": 2 },
+    "default": { "enabled": false, "coexistence": "auto", "neuroticism": 2, "extraversion": 2, "agreeableness": 2 },
     "items": {
       "enabled": {
         "description": "从聊天积累心情",
         "type": "bool",
         "default": false,
         "hint": "开启后，每轮普通聊天最多增加一次后台模型调用。按当前用户、人格及场景积累喜怒哀惧，写日记时用于表达感受。无需安装桌宠。"
+      },
+      "coexistence": {
+        "description": "与其他心情插件协作",
+        "type": "string",
+        "default": "auto",
+        "options": ["auto", "external", "independent"],
+        "hint": "auto 会在外部主管当前角色心情时暂停本地计分和文风，只有关系温度等影响时增量减半、最多轻微点缀。external 始终把心情交给外部，适合没有协作信号的插件。independent 始终按日记自己的规则计分。"
       },
       "neuroticism": {
         "description": "神经质",

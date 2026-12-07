@@ -89,6 +89,27 @@ class MoodStore:
     def __init__(self, path: Path):
         self.path = path
 
+    def sources(self, owner: str, scope: str) -> dict[str, str]:
+        if not self.path.is_file():
+            return {}
+        with closing(sqlite3.connect(self.path, timeout=1.0)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='mood_sources'").fetchone():
+                return {}
+            return dict(db.execute("SELECT plugin, role FROM mood_sources WHERE owner=? AND scope=?", (owner, scope)))
+
+    def replace_sources(self, owner: str, scope: str, sources: dict[str, str]) -> None:
+        if self.sources(owner, scope) == sources:
+            return
+        with closing(sqlite3.connect(self.path, timeout=2.0)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS mood_sources (owner TEXT, scope TEXT, plugin TEXT, role TEXT NOT NULL, "
+                "PRIMARY KEY(owner, scope, plugin))"
+            )
+            db.execute("DELETE FROM mood_sources WHERE owner=? AND scope=?", (owner, scope))
+            db.executemany("INSERT INTO mood_sources VALUES (?,?,?,?)",
+                           [(owner, scope, plugin, role) for plugin, role in sources.items()])
+
     def has_turn(self, owner: str, scope: str, turn: str) -> bool:
         if not self.path.is_file():
             return False
@@ -115,7 +136,7 @@ class MoodStore:
         return pet_levels_to_snapshot(levels, temperament)
 
     def apply(self, owner: str, scope: str, turn: str, increments: dict[str, int],
-              now: float, temperament: Temperament) -> None:
+              now: float, temperament: Temperament, *, weight: float = 1.0) -> None:
         with closing(sqlite3.connect(self.path, timeout=2.0)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             db.execute(
@@ -144,5 +165,5 @@ class MoodStore:
                     continue
                 level = temperament.current(axis, *previous, now) if previous else temperament.baseline(axis)
                 change = max(-3.0, min(3.0, increment * temperament.amplitude(axis)))
-                level = round(max(1.0, min(10.0, level + change)), 2)
+                level = round(max(1.0, min(10.0, level + change * weight)), 2)
                 db.execute("INSERT OR REPLACE INTO mood_axes VALUES (?,?,?,?,?)", (owner, scope, axis, level, now))
