@@ -1076,7 +1076,7 @@ _CONF_README_ORDER = [
     "enable_auto_inject", "local_search_enabled", "search_query_expansion_enabled",
     "search_rerank_enabled", "context_recall_enabled", "inject_default_days", "inject_max_chars",
     "inject_token_limit", "group_inject_filter", "group_share_map",
-    "external_material_retention_days", "storage_encryption_enabled",
+    "external_material_retention_days", "plugin_activity_sources", "storage_encryption_enabled",
     "storage_encryption_passphrase", "persist_inject",
     # 10.6 写作
     "enable_auto_diary", "auto_diary_time", "auto_write_notify",
@@ -1128,6 +1128,7 @@ _CONF_LABEL_PREFIXES = [
     ("群聊注入过滤", "group_inject_filter"),
     ("单向群共享", "group_share_map"),
     ("外部素材保留天数", "external_material_retention_days"),
+    ("跨插件活动素材来源", "plugin_activity_sources"),
     ("静态加密日记 ZIP", "storage_encryption_enabled"),
     ("静态加密口令", "storage_encryption_passphrase"),
     ("注入持久化", "persist_inject"),

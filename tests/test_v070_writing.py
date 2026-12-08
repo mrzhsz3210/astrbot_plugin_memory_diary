@@ -185,7 +185,7 @@ async def test_old_four_sections_and_new_free_structure_can_be_injected_together
 
 
 def test_full_diary_prompt_allows_natural_paragraphs_without_repeated_headings():
-    assert "575~1035 字" in DIARY_SYSTEM_PROMPT
+    assert "575~1553 字" in DIARY_SYSTEM_PROMPT
     assert "时间维度只用一个简短段落" in DIARY_SYSTEM_PROMPT
     assert "其余维度可按语义自然分成多个自然段" in DIARY_SYSTEM_PROMPT
     assert "同一章节有多个自然段时不要重复标题" in DIARY_SYSTEM_PROMPT

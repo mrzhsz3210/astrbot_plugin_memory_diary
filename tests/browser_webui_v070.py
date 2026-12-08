@@ -69,7 +69,17 @@ window.AstrBotPluginView = {
     }
     if (endpoint.endsWith("/book.png")) return {found: true, mime: "image/png",
       image: "iVBORw0KGgoAAAANSUhEUgAAAAQAAAABCAIAAAB2XpiaAAAADUlEQVR4nGNomNAARwAorQZBRnmpvwAAAABJRU5ErkJggg=="};
-    if (endpoint.startsWith("materials/")) { window.__materialLoads += 1; return {items: [], status: "missing"}; }
+    if (endpoint.startsWith("materials/")) {
+      window.__materialLoads += 1;
+      return {status: "ok", items: [
+        {id: "item-1", status: "pending", scope: "private", source: "plugin-reading",
+         submitted_at: "2026-12-08T13:16:00", text: "一起读完了第一章。",
+         activity: {provider: "共读插件", participants: "together", outcome: "completed",
+                    occurred_at: "2026-12-08T13:15:00+08:00", event_id: "room:3&4"}},
+        {id: "item-2", status: "deferred", scope: "private", source: "旧版来源",
+         submitted_at: "2026-12-07T09:00:00", text: "旧格式素材"}
+      ]};
+    }
     if (endpoint.startsWith("search/")) {
       window.__searchParams = JSON.parse(JSON.stringify(params));
       return {results: [{day: "20261107", source: "私聊", scope: "private", entry: "diaries/20261107.md", mode: "full", evidence_type: "mixed", evidence_label: "混合段落", has_explicit: true, source_status: "ok", snippet: "用户相关部分〔她的私人随笔〕"}], total: 1, next_offset: null, tampered: false};
@@ -621,6 +631,11 @@ async def run_browser_test():
                     materialsAria: btnMaterials.getAttribute('aria-expanded'), loads: __materialLoads};
                 })()""")
                 assert state == {"search": False, "materials": True, "searchAria": "false", "materialsAria": "true", "loads": 1}
+                cards = await evaluate(ws, counter,
+                                       "[...materialResults.querySelectorAll('article')].map(el => el.innerText)")
+                assert len(cards) == 2 and all(field in cards[0] for field in (
+                    "共读插件", "用户与角色共同", "已完成", "2026-12-08T13:15:00+08:00", "room:3&4")), cards
+                assert "旧版来源" in cards[1] and "旧格式素材" in cards[1]
                 await click(ws, counter, "#btnCloseMaterials")
                 assert await evaluate(ws, counter, "toolsPanel.hidden && document.activeElement === btnMore")
                 await click(ws, counter, "#btnMore")

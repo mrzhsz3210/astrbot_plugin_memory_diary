@@ -6,6 +6,7 @@
 装饰器的入口薄壳留在 main.py，实现以 ``_handle_<入口名>`` 的形式放在这里。
 """
 
+from .activity import PluginActivityMixin
 from .cmd_annotation import AnnotationCommandsMixin
 from .cmd_delete import DeleteCommandsMixin
 from .cmd_help_persona import HelpPersonaCommandsMixin
@@ -43,6 +44,7 @@ AdapterMixins = (
     TransferCommandsMixin,
     SettingsCommandsMixin,
     EventHooksMixin,
+    PluginActivityMixin,
     WebDiaryApiMixin,
     WebExportApiMixin,
     WebShareApiMixin,

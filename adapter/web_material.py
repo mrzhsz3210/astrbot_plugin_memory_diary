@@ -33,12 +33,26 @@ class WebMaterialApiMixin:
             return self._note_err("PAYLOAD_TOO_LARGE", "text 超过 8 KB 上限", 413)
         ext_id = payload.get("ext_id")
         ext_id = ext_id.strip() if isinstance(ext_id, str) else ""
-        if not self._EXT_ID_RE.fullmatch(ext_id):
-            return self._note_err("BAD_REQUEST", "ext_id 缺失或非法", 400)
         scope = str(rec.get("scope") or "private")
+        activity = payload.get("activity")
+        if "activity" in payload and (not isinstance(activity, dict)
+                or not activity.keys() <= {"participants", "outcome", "occurred_at"}):
+            return self._note_err("BAD_REQUEST", "activity 只接受 participants、outcome 和 occurred_at", 400)
+        id_rule = self.ACTIVITY_EVENT_ID_RE if activity is not None else self._EXT_ID_RE
+        if not id_rule.fullmatch(ext_id):
+            return self._note_err("BAD_REQUEST", "ext_id 缺失或非法", 400)
         lock = self._ext_locks().setdefault(owner, self._new_ext_lock())
         async with lock:
-            item, status = self.enqueue_external_material(owner, source, ext_id, text, scope)
+            if not self._is_allowed(owner):
+                return self._note_err("OWNER_NOT_ALLOWED", "该用户不在插件白名单内", 403)
+            if self.resolve_external_token(token) != rec:
+                return self._note_err("UNAUTHORIZED", "凭证缺失或无效", 401)
+            if activity is None:
+                item, status = self.enqueue_external_material(owner, source, ext_id, text, scope)
+            else:
+                item, status = self.enqueue_activity_material(owner, source, ext_id, text, scope, **activity)
+        if status == "invalid_activity":
+            return self._note_err("BAD_REQUEST", "参与方、结果或含时区的发生时间无效", 400)
         if status == "full":
             return self._note_err("QUEUE_FULL", "待处理素材已达 100 条上限", 429)
         if status == "too_large":
@@ -48,13 +62,7 @@ class WebMaterialApiMixin:
         if item is None:
             logger.error(f"[memory_diary] 外部素材入队失败：主人 {owner}，状态 {status}")
             return self._note_err("WRITE_FAILED", "素材完整性校验或写入失败", 500)
-        return _web_json({
-            "ok": True,
-            "queued": item["status"] in ("pending", "deferred"),
-            "status": item["status"],
-            "id": item["id"],
-            "replayed": status in ("replayed", "tombstone"),
-        })
+        return _web_json(self.material_receipt(item, status))
 
     @staticmethod
     def _new_ext_lock():

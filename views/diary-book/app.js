@@ -2243,6 +2243,14 @@ async function runSearch(reset = true) {
   }
 }
 
+function materialActivityDetails(activity) {
+  if (!activity) return "";
+  const people = { user: "用户", assistant: "角色", together: "用户与角色共同", unknown: "未确认" };
+  const outcomes = { reported: "来源报告", requested: "已请求", accepted: "已受理", completed: "已完成", failed: "失败", cancelled: "已取消" };
+  const details = [activity.occurred_at, people[activity.participants], outcomes[activity.outcome], activity.event_id];
+  return `<div><small>${details.filter(Boolean).map(escapeHtml).join(" · ")}</small></div>`;
+}
+
 async function loadMaterials() {
   if (!currentKey) return;
   const request = ++materialRequest;
@@ -2256,7 +2264,8 @@ async function loadMaterials() {
     const labels = $("materialStatus").options;
     const statuses = new Map(Array.from(labels, (option) => [option.value, option.textContent]));
     $("materialResults").innerHTML = (r.items || []).map((item) =>
-      `<article class="evidence-card"><div>${escapeHtml(item.source)} · ${escapeHtml(item.scope)} · ${escapeHtml(statuses.get(item.status) || item.status)}</div>` +
+      `<article class="evidence-card"><div>${escapeHtml(item.activity?.provider || item.source)} · ${escapeHtml(item.scope)} · ${escapeHtml(statuses.get(item.status) || item.status)}</div>` +
+      materialActivityDetails(item.activity) +
       `<small>${escapeHtml(item.submitted_at)} · ${escapeHtml(item.id)}</small><p>${escapeHtml(item.text || "（正文已过期清除）")}</p>` +
       `<small>${escapeHtml(item.reason || "")}${item.absorbed_entry ? " · " + escapeHtml(item.absorbed_entry) : ""}</small>` +
       (["pending", "deferred"].includes(item.status) ? ` <button class="ctl material-action" data-id="${escapeAttr(item.id)}" data-action="discard">明确丢弃</button>` : "") +

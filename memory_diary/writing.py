@@ -106,9 +106,11 @@ def ensure_explicit_notes(result: DiaryResult, required: list[str]) -> DiaryResu
     notes = list(result.explicit_notes)
     text = result.text
     for item in required:
-        if any(item in note or note in item for note in notes):
+        if any(item in note for note in notes):
             continue
-        text += ("\n\n" if text else "") + "【显式交代】\n" + item
+        if item not in text:
+            text += ("\n\n" if text else "") + "【显式交代】\n" + item
+        notes = [note for note in notes if note not in item]
         notes.append(item)
     result.text = text
     result.explicit_notes = notes

@@ -31,7 +31,7 @@ from .memory_diary.log import logger
     "astrbot_plugin_memory_diary",
     "mrzhsz3210",
     "指令/定时自动触发写日记（用户画像 / 对用户的评价 / 给未来自己的叮嘱），新上下文自动读取日记，上下文将满时自动提醒，支持每天定时自动写完整日记。",
-    "v0.7.11",
+    "v0.7.12",
 )
 class MemoryDiaryPlugin(CompanionBridgeMixin, CompanionEvidenceMixin, *AdapterMixins, MemoryDiaryCore, Star):
     """AstrBot 插件入口：只保留注册与 handler 薄壳，实现见 adapter/ 与 memory_diary/。"""
@@ -255,6 +255,21 @@ class MemoryDiaryPlugin(CompanionBridgeMixin, CompanionEvidenceMixin, *AdapterMi
         插件仍能正常加载，只是不做校准。
         """
         return await self._handle_on_llm_response(event, resp)
+
+    @filter.on_decorating_result()
+    async def on_plugin_reply(self, event: AstrMessageEvent):
+        """收集已启用来源通过 AstrBot 正常返回的活动文字。"""
+        return await self._handle_plugin_reply(event)
+
+    async def on_activity_tool_result(self, event: AstrMessageEvent, tool, tool_args, tool_result):
+        """只使用工具的返回结果作为素材。"""
+        return await self._handle_activity_tool_result(event, tool, tool_result)
+
+
+if hasattr(filter, "on_llm_tool_respond"):
+    MemoryDiaryPlugin.on_activity_tool_result = filter.on_llm_tool_respond()(
+        MemoryDiaryPlugin.on_activity_tool_result
+    )
 
 
 # P2-5 兼容注册：老 AstrBot 4.x 可能没有 on_llm_response 钩子。模块导入期硬用

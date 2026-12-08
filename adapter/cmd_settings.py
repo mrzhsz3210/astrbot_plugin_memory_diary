@@ -242,7 +242,14 @@ class SettingsCommandsMixin:
                     f"{self.EXTERNAL_TOKENS_MAX_PER_OWNER}），先吊销不用的再新办。"
                 )
                 return
-            token = self.create_external_token(sender_id, source)
+            # 没有人格管理器的旧宿主沿用用户本；支持人格时凭证必须绑定到可确认的本子。
+            owner, persona_name = await self._diary_identity_info(
+                event.unified_msg_origin, sender_id, strict=getattr(self.context, "persona_manager", None) is not None,
+            )
+            if not owner:
+                yield event.plain_result("当前人格无法确认，请在目标私聊会话中重试。")
+                return
+            token = self.create_external_token(owner, source)
             if token is None:
                 yield event.plain_result(
                     "🔑 新办失败（数据目录不可写），凭证未生成。"
@@ -252,6 +259,7 @@ class SettingsCommandsMixin:
                 "🔑 写入凭证已新办（只显示这一次，请立即抄收）：\n"
                 f"{token}\n\n"
                 f"· 绑定来源：{source}\n"
+                f"· 绑定日记本：{persona_name or '默认日记本'}\n"
                 "· 调用方同时需要 AstrBot 面板的 API key（plugin 权限），"
                 "详见 README「外部写入 API」章节\n"
                 "· 泄露了就用 /日记凭证 列表 + 吊销 处理"
@@ -272,7 +280,7 @@ class SettingsCommandsMixin:
             for i, t in enumerate(mine, 1):
                 state = "在用" if t["enabled"] else "已吊销"
                 lines.append(
-                    f"{i}. 来源 {t['source']}（{state}，办于 {t['created_at']}）"
+                    f"{i}. 来源 {t['source']}（{t['persona'] or '默认日记本'}，{state}，办于 {t['created_at']}）"
                 )
             yield event.plain_result("\n".join(lines))
             return

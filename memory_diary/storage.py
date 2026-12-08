@@ -2837,7 +2837,8 @@ class StorageMixin:
                 actual = sidecar_entries.get(self.MATERIALS_SIG_ENTRY, b"").decode(
                     "utf-8", "ignore"
                 ).strip()
-                if not hmac.compare_digest(self._materials_sig(sender_id, raw), actual):
+                expected = self._materials_sig(sender_id, raw)
+                if not expected or not hmac.compare_digest(expected, actual):
                     raise DiaryTamperedError("外部素材队列")
                 try:
                     materials = json.loads(raw.decode("utf-8"))
@@ -2852,8 +2853,11 @@ class StorageMixin:
             mraw = json.dumps(
                 self._normalize_materials(materials), ensure_ascii=False, indent=2
             ).encode("utf-8")
+            signature = self._materials_sig(sender_id, mraw)
+            if not signature:
+                raise DiaryKeyUnavailable("外部素材签名密钥不可用")
             out[self.MATERIALS_ENTRY] = mraw
-            out[self.MATERIALS_SIG_ENTRY] = self._materials_sig(sender_id, mraw).encode("utf-8")
+            out[self.MATERIALS_SIG_ENTRY] = signature.encode("utf-8")
         out[self.README_ZIP_ENTRY] = self._readme_text(sender_id, sender_name).encode(
             "utf-8"
         )
@@ -3795,7 +3799,7 @@ class StorageMixin:
         active = [
             r
             for r in recs
-            if isinstance(r, dict) and r.get("enabled") and r.get("owner") == sender_id
+            if self._token_belongs_to_user(r, sender_id) and r.get("enabled")
         ]
         if len(active) >= self.EXTERNAL_TOKENS_MAX_PER_OWNER:
             return None
@@ -3817,15 +3821,21 @@ class StorageMixin:
             return None
         return token
 
+    @staticmethod
+    def _token_belongs_to_user(record, sender_id):
+        return (isinstance(record, dict) and record.get("owner")
+                and split_diary_identity(record["owner"])[0] == split_diary_identity(sender_id)[0])
+
     def list_external_tokens(self, sender_id: str) -> list:
         """列出主人的全部凭证（不含哈希本体，供 /日记凭证 列表展示）。"""
         out = []
         for rec in self._load_external_tokens():
-            if isinstance(rec, dict) and rec.get("owner") == sender_id:
+            if self._token_belongs_to_user(rec, sender_id):
                 out.append(
                     {
                         "source": rec.get("source", ""),
                         "label": rec.get("label", ""),
+                        "persona": self._persona_display_label(rec["owner"]),
                         "created_at": rec.get("created_at", ""),
                         "enabled": bool(rec.get("enabled")),
                     }
@@ -3838,7 +3848,7 @@ class StorageMixin:
         mine = [
             i
             for i, r in enumerate(recs)
-            if isinstance(r, dict) and r.get("owner") == sender_id
+            if self._token_belongs_to_user(r, sender_id)
         ]
         if not (1 <= index <= len(mine)):
             return False

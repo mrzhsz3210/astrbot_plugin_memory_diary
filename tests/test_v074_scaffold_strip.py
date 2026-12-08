@@ -62,7 +62,7 @@ def test_real_explicit_message_survives_but_quoted_narration_does_not_trigger():
     assert not is_explicit_message("「记得周六开会」")
 
 
-def test_ensure_explicit_notes_cleans_required_and_deduplicates_bidirectionally():
+def test_ensure_explicit_notes_cleans_scaffold_and_keeps_the_complete_quote():
     clean = "记得周六买鱼粮，别忘带伞"
     parsed = parse_diary_result(f"今天讨论了采购。<explicit>{clean}</explicit>")
     before = parsed.text
@@ -74,9 +74,11 @@ def test_ensure_explicit_notes_cleans_required_and_deduplicates_bidirectionally(
     shorter_note = DiaryResult(
         status="ok", text="已有正文", explicit_notes=[clean]
     )
-    ensured = ensure_explicit_notes(shorter_note, [clean + "，上午十点出发"])
-    assert ensured.text == "已有正文"
-    assert ensured.explicit_notes == [clean]
+    full = clean + "，上午十点出发"
+    ensured = ensure_explicit_notes(shorter_note, [full])
+    assert ensured.text == "已有正文\n\n【显式交代】\n" + full
+    assert ensured.explicit_notes == [full]
+    assert ensure_explicit_notes(ensured, [clean]).explicit_notes == [full]
 
 
 def test_pure_scaffold_is_skipped_by_both_history_entry_points():

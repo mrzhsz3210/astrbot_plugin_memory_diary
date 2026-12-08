@@ -224,7 +224,7 @@ class CompanionBridgeMixin:
         scopes.add((platform, account_id, umo))
         self._cap_state(self._companion_sender_scopes)
 
-    async def _companion_diary_identity(self, context) -> str | None:
+    def _companion_user_window(self, context):
         scope = self._companion_field(context, "scope")
         kind = ""
         for key in ("kind", "conversation_type", "chat_type", "type"):
@@ -291,7 +291,14 @@ class CompanionBridgeMixin:
             return None
         if not self._is_allowed(sender_id):
             raise PermissionError("陪伴插件请求的身份不在白名单内")
-        diary_id, _ = await self._diary_identity_info(origins.pop(), sender_id, strict=True)
+        return sender_id, origins.pop()
+
+    async def _companion_diary_identity(self, context) -> str | None:
+        window = self._companion_user_window(context)
+        if not window:
+            return None
+        sender_id, umo = window
+        diary_id, _ = await self._diary_identity_info(umo, sender_id, strict=True)
         return diary_id or None
 
     def _companion_search(self, sender_id: str, query: str, limit: int, deadline=None) -> list:
@@ -368,6 +375,8 @@ class CompanionBridgeMixin:
     async def _companion_write(self, record):
         context = record.get("context") if isinstance(record, dict) else None
         kind = record.get("kind") if isinstance(record, dict) else None
+        if context is not None and kind == "shared_experience":
+            return await self._companion_room_material(record, context)
         if context is None or kind not in {"persona_life", "proactive_message"}:
             return None
         memory_id = self._companion_store_evidence(record)
@@ -378,6 +387,52 @@ class CompanionBridgeMixin:
             f"saved={memory_id is not None}"
         )
         return memory_id
+
+    async def _companion_room_material(self, record, context):
+        sources = self._activity_sources()
+        if (not self._companion_is_active() or not ({"*", COMPANION_PLUGIN_ID} & sources)
+                or "write" not in self._companion_registration_shape()[2]
+                or record.get("schema") != MEMORY_API_VERSION
+                or record.get("source_plugin") != COMPANION_PLUGIN_ID
+                or record.get("scope") != "private" or record.get("visibility") != "private_pair"):
+            return None
+        meta = record.get("metadata")
+        # PC 也使用 shared_experience 推送梦境片段和角色照片。只有房间摘要可证实共同参与。
+        if (not isinstance(meta, dict) or meta.get("source") != "together_room"
+                or meta.get("event_type") == "dream_fragment" or record.get("reality_level") == "fictional_content"):
+            return None
+        try:
+            window = self._companion_user_window(context)
+        except PermissionError:
+            return None
+        if not window:
+            return None
+        sender, umo = window
+        if record.get("session_id") != umo or meta.get("user_id") not in (sender, umo):
+            return None
+        partner = record.get("object")
+        if partner and (not isinstance(partner, dict) or partner.get("kind") != "user"
+                        or partner.get("id") != meta["user_id"]):
+            return None
+        owner, _ = await self._diary_identity_info(
+            umo, sender, strict=True, expected_persona=meta.get("persona_id") or "",
+        )
+        if not owner:
+            return None
+
+        def permitted():
+            return (self._companion_is_active()
+                    and self._companion_find_star(COMPANION_PLUGIN_ID) is not None
+                    and bool({"*", COMPANION_PLUGIN_ID} & self._activity_sources())
+                    and "write" in self._companion_registration_shape()[2]
+                    and self._activity_window_allows(umo, COMPANION_PLUGIN_ID))
+
+        item, _ = await self._queue_plugin_activity(
+            (owner, "private"), COMPANION_PLUGIN_ID, record.get("memory_id"), record.get("content"),
+            permitted=permitted, kind="room_summary", participants="together",
+            occurred_at=record.get("occurred_at"),
+        )
+        return record["memory_id"] if item is not None else None
 
     async def _companion_summary(self, request):
         sender_id = await self._companion_diary_identity(request.get("context"))

@@ -24,6 +24,20 @@ class ExternalMaterialMixin:
     MATERIAL_BATCH_TOKENS = 2000
     MATERIAL_SINGLE_MAX_TOKENS = 2600
     MATERIAL_STATUSES = ("pending", "absorbed", "deferred", "discarded", "expired")
+    ACTIVITY_EVENT_ID_RE = re.compile(r"[!-~]{1,160}")
+    ACTIVITY_PARTICIPANTS = {"user": "用户", "assistant": "角色", "together": "用户与角色共同", "unknown": "未确认"}
+    ACTIVITY_OUTCOMES = {"reported": "仅有来源报告", "requested": "已请求", "accepted": "已受理",
+                         "completed": "已完成", "failed": "失败", "cancelled": "已取消"}
+
+    @staticmethod
+    def material_receipt(item, status):
+        if item is None:
+            return {"ok": False, "status": status}
+        return {
+            "ok": True, "queued": item["status"] in ("pending", "deferred"),
+            "status": item["status"], "id": item["id"],
+            "replayed": status in ("replayed", "tombstone"),
+        }
 
     @staticmethod
     def _materials_empty() -> dict:
@@ -60,6 +74,12 @@ class ExternalMaterialMixin:
                 "reason": str(rec.get("reason") or "")[:200],
                 "absorbed_entry": str(rec.get("absorbed_entry") or "")[:40] or None,
             }
+            activity = rec.get("activity")
+            fields = ("provider", "event_id", "kind", "participants", "outcome", "occurred_at")
+            if (isinstance(activity, dict) and all(isinstance(activity.get(f), str) for f in fields)
+                    and activity["participants"] in cls.ACTIVITY_PARTICIPANTS
+                    and activity["outcome"] in cls.ACTIVITY_OUTCOMES):
+                item["activity"] = {field: activity[field] for field in fields}
             out["items"].append(item)
             seen.add(material_id)
         return out
@@ -111,12 +131,18 @@ class ExternalMaterialMixin:
                 raw = entries.get(self.MATERIALS_ENTRY)
                 if raw is not None:
                     actual = entries.get(self.MATERIALS_SIG_ENTRY, b"").decode("utf-8", "ignore").strip()
-                    if not hmac.compare_digest(self._materials_sig(sender_id, raw), actual):
+                    expected = self._materials_sig(sender_id, raw)
+                    if not expected or not hmac.compare_digest(expected, actual):
                         raise DiaryTamperedError("外部素材队列")
             normalized = self._normalize_materials(data)
             raw = json.dumps(normalized, ensure_ascii=False, indent=2).encode("utf-8")
+            signature = self._materials_sig(sender_id, raw)
+            if not signature:
+                return False
             entries[self.MATERIALS_ENTRY] = raw
-            entries[self.MATERIALS_SIG_ENTRY] = self._materials_sig(sender_id, raw).encode()
+            entries[self.MATERIALS_SIG_ENTRY] = signature.encode()
+            if self.README_ZIP_ENTRY not in entries:
+                entries[self.README_ZIP_ENTRY] = self._readme_text(sender_id, "").encode("utf-8")
             self._write_zip_atomic(path, entries)
             return True
         except Exception as exc:
@@ -124,7 +150,8 @@ class ExternalMaterialMixin:
             return False
 
     def enqueue_external_material(
-        self, sender_id: str, source: str, ext_id: str, text: str, scope: str = "private"
+        self, sender_id: str, source: str, ext_id: str, text: str, scope: str = "private",
+        *, activity: dict | None = None,
     ):
         data, status = self.load_external_materials(sender_id)
         if status not in ("ok", "missing"):
@@ -132,7 +159,22 @@ class ExternalMaterialMixin:
         material_id = hashlib.sha256((source + "\0" + ext_id).encode()).hexdigest()
         for item in data["items"]:
             if item["id"] == material_id:
-                return dict(item), "replayed"
+                previous = item.get("activity") or {}
+                if (not activity or activity["kind"] != "room_summary"
+                        or previous.get("kind") != "room_summary" or item["text"] == text
+                        or item["status"] not in ("pending", "deferred")):
+                    return dict(item), "replayed"
+                # 陪伴宿主在一个房间轮次内复用 memory_id，定期补充同一则摘要。
+                if datetime.fromisoformat(activity["occurred_at"]) < datetime.fromisoformat(previous["occurred_at"]):
+                    return dict(item), "replayed"
+                if self._material_cost(text, activity) > self.MATERIAL_SINGLE_MAX_TOKENS:
+                    return None, "too_large"
+                now = self._now().strftime("%Y-%m-%dT%H:%M:%S")
+                item.update(text=text, activity=activity, status="pending", reason="",
+                            submitted_at=now, status_at=now)
+                if not self._write_external_materials(sender_id, data):
+                    return None, "write_failed"
+                return dict(item), "updated"
         tombstone, tomb_status = self.has_tombstone(sender_id, source, ext_id)
         if tomb_status == "tampered":
             return None, "tampered"
@@ -143,7 +185,7 @@ class ExternalMaterialMixin:
                 "reason": "所属日记已删除",
                 "absorbed_entry": None,
             }, "tombstone"
-        if estimate_text(text) + 30 > self.MATERIAL_SINGLE_MAX_TOKENS:
+        if self._material_cost(text, activity) > self.MATERIAL_SINGLE_MAX_TOKENS:
             return None, "too_large"
         active = [item for item in data["items"] if item["status"] in ("pending", "deferred")]
         if len(active) >= self.MATERIAL_PENDING_MAX:
@@ -161,8 +203,68 @@ class ExternalMaterialMixin:
             "reason": "",
             "absorbed_entry": None,
         }
+        if activity is not None:
+            item["activity"] = activity
         data["items"].append(item)
         return (dict(item), "queued") if self._write_external_materials(sender_id, data) else (None, "write_failed")
+
+    def enqueue_activity_material(
+        self, owner, provider, event_id, summary, scope, *, kind="activity",
+        participants="unknown", outcome="reported", occurred_at=None,
+    ):
+        """将有归属的活动交给既有签名队列。重投沿用原记录及删除墓碑。"""
+        if (not isinstance(provider, str) or not 1 <= len(provider) <= 128
+                or not isinstance(event_id, str) or not self.ACTIVITY_EVENT_ID_RE.fullmatch(event_id)
+                or not isinstance(summary, str) or not summary.strip()
+                or not isinstance(participants, str) or participants not in self.ACTIVITY_PARTICIPANTS
+                or not isinstance(outcome, str) or outcome not in self.ACTIVITY_OUTCOMES):
+            return None, "invalid_activity"
+        if len(summary.encode("utf-8")) > self.EXTERNAL_NOTE_MAX_BYTES:
+            return None, "too_large"
+        if occurred_at is None:
+            when = self._now()
+            if when.tzinfo is None:
+                when = when.astimezone()
+        else:
+            try:
+                if not isinstance(occurred_at, str) or len(occurred_at) > 40:
+                    return None, "invalid_activity"
+                when = datetime.fromisoformat(occurred_at.replace("Z", "+00:00"))
+                if when.tzinfo is None:
+                    return None, "invalid_activity"
+            except ValueError:
+                return None, "invalid_activity"
+        activity = {"provider": provider, "event_id": event_id, "kind": kind,
+                    "participants": participants, "outcome": outcome,
+                    "occurred_at": when.isoformat()}
+        # 旧版的来源和幂等键有固定长度，保留完整显示名和原始事件编号供回源。
+        source = provider if re.fullmatch(r"[a-z0-9_-]{1,32}", provider) else (
+            "plugin-" + hashlib.sha256(provider.encode()).hexdigest()[:24]
+        )
+        key = hashlib.sha256(json.dumps([provider, scope, event_id]).encode()).hexdigest()
+        return self.enqueue_external_material(owner, source, key, summary.strip(), scope, activity=activity)
+
+    @classmethod
+    def format_write_material(cls, item):
+        lines = [f"material_id: {item['id']}", f"source: {item['source']}"]
+        activity = item.get("activity")
+        if activity:
+            lines.append(cls._activity_context(activity))
+        lines.append("素材原文：\n" + item["text"])
+        return "\n".join(lines)
+
+    @classmethod
+    def _activity_context(cls, activity):
+        return "活动记录：" + json.dumps({
+            "来源": activity["provider"], "发生时间": activity["occurred_at"],
+            "记录类型": activity["kind"], "参与方": cls.ACTIVITY_PARTICIPANTS[activity["participants"]],
+            "结果": cls.ACTIVITY_OUTCOMES[activity["outcome"]],
+        }, ensure_ascii=False)
+
+    @classmethod
+    def _material_cost(cls, text, activity):
+        cost = estimate_text(text) + 30
+        return cost + estimate_text(cls._activity_context(activity)) if activity else cost
 
     def expire_external_materials(self, sender_id: str) -> int:
         try:
@@ -208,7 +310,7 @@ class ExternalMaterialMixin:
         for item in data["items"]:
             if item["scope"] != wanted or item["status"] not in ("pending", "deferred"):
                 continue
-            cost = estimate_text(item["text"]) + 30
+            cost = self._material_cost(item["text"], item.get("activity"))
             if cost > self.MATERIAL_SINGLE_MAX_TOKENS:
                 logger.warning(
                     f"[memory_diary] 外部素材 {item['id']} 单条估算 {cost} token，"
@@ -246,7 +348,9 @@ class ExternalMaterialMixin:
                 material_id = str(rec.get("material_id") or "")
                 action = str(rec.get("action") or "")
                 if material_id and action in ("absorb", "defer", "discard"):
-                    decisions[material_id] = {"action": action, "reason": str(rec.get("reason") or "")[:200]}
+                    reason = str(rec.get("reason") or "").strip()[:200]
+                    if action != "discard" or reason:
+                        decisions[material_id] = {"action": action, "reason": reason}
             return clean, decisions
         except Exception:
             return clean, {}
