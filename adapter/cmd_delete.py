@@ -20,6 +20,7 @@ class DeleteCommandsMixin:
         """删除日记（仅本人、仅私聊）：可选全部 / 某天 / 时间段。（``main.delete_diary`` 的实现）"""
         if not self._should_respond(event):
             return
+        still_authorized = self._binding_guard(event)
         if event.get_group_id():
             yield event.plain_result(
                 await self._say(
@@ -32,7 +33,7 @@ class DeleteCommandsMixin:
 
         # v0.7.7 人格隔离：删除只作用于当前人格名下的日记
         sender_id, persona_name = await self._diary_identity_info(
-            event.unified_msg_origin, event.get_sender_id()
+            event.unified_msg_origin, self._event_owner(event)
         )
         remaining = self._op_cooldown_remaining(sender_id)
         if remaining > 0:
@@ -89,6 +90,10 @@ class DeleteCommandsMixin:
         async def diary_delete_waiter(
             controller: SessionController, ev: AstrMessageEvent
         ):
+            if not still_authorized(ev):
+                controller.stop()
+                await ev.send(ev.plain_result("📖 身份或绑定已变化，请重新发起指令。"))
+                return
             # P3-14：不可见字符只影响「取消/全部/序号/日期/时间段」判断，不回写消息
             text = self._strip_invisible(ev.message_str or "").strip()
             low = text.lower()

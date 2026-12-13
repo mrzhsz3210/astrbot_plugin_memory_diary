@@ -60,6 +60,24 @@ class MemoryDiaryPlugin(CompanionBridgeMixin, CompanionEvidenceMixin, *AdapterMi
         async for result in self._handle_diary_help(event):
             yield result
 
+    @filter.command("绑定日记", alias={"diary_bind"})
+    async def diary_bind(self, event: AstrMessageEvent, action: str = ""):
+        """私聊绑定不同入口的日记，或查看状态、取消申请、合并旧本。"""
+        async for result in self._handle_diary_bind(event, action):
+            yield result
+
+    @filter.command("解绑日记", alias={"diary_unbind"})
+    async def diary_unbind(self, event: AstrMessageEvent, action: str = ""):
+        """私聊解除绑定，停止共用日记，保留两边数据。"""
+        async for result in self._handle_diary_unbind(event, action):
+            yield result
+
+    @filter.command("日记群标识", alias={"diary_group_ref"})
+    async def diary_group_ref(self, event: AstrMessageEvent):
+        """QQ 官方群里获取供管理员私聊核对的临时查询编号。"""
+        async for result in self._handle_diary_group_ref(event):
+            yield result
+
     @filter.command("形象", alias={"日记形象"})
     async def persona_image_cmd(self, event: AstrMessageEvent):
         """查看/确认/修改插图里的形象档案（仅私聊）。"""

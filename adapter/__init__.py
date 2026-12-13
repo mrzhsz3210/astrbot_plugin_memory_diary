@@ -8,6 +8,7 @@
 
 from .activity import PluginActivityMixin
 from .cmd_annotation import AnnotationCommandsMixin
+from .cmd_binding import BindingCommandsMixin
 from .cmd_delete import DeleteCommandsMixin
 from .cmd_help_persona import HelpPersonaCommandsMixin
 from .cmd_memo import MemoCommandsMixin
@@ -33,6 +34,7 @@ from .web_share import WebShareApiMixin
 AdapterMixins = (
     LifecycleMixin,
     GateMixin,
+    BindingCommandsMixin,
     HelpPersonaCommandsMixin,
     MemoCommandsMixin,
     SearchCommandsMixin,

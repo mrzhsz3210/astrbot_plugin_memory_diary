@@ -54,7 +54,7 @@ from .errors import (
 )
 from .log import logger
 from .mood_style import MoodSnapshot, build_mood_style_profile
-from .scope import parse_scope, scope_from_event
+from .scope import parse_scope
 from .writing import (
     ensure_explicit_notes,
     is_explicit_message,
@@ -82,18 +82,24 @@ class ServiceMixin:
 
     # ------------------------- 会话历史 -------------------------
 
+    async def _raw_conversation(self, umo):
+        manager = self.context.conversation_manager
+        cid = await manager.get_curr_conversation_id(umo)
+        if not cid:
+            return "", []
+        conv = await manager.get_conversation(umo, cid)
+        if not conv:
+            raise ValueError("conversation unavailable")
+        history = json.loads(conv.history or "[]")
+        if not isinstance(history, list):
+            raise ValueError("invalid chat history")
+        return cid, history
+
     async def _get_history(self, umo: str) -> list:
-        """从 AstrBot 会话管理器读取当前会话的历史消息。"""
+        """仅提供当前身份可用的对话片段，切换入口不回捞之前的聊天。"""
         try:
-            conv_mgr = self.context.conversation_manager
-            cid = await conv_mgr.get_curr_conversation_id(umo)
-            if not cid:
-                return []
-            conv = await conv_mgr.get_conversation(umo, cid)
-            if not conv or not conv.history:
-                return []
-            history = json.loads(conv.history)
-            return history if isinstance(history, list) else []
+            cid, history = await self._raw_conversation(umo)
+            return self._links.visible_history(umo, cid, history)
         except Exception as e:
             logger.warning(f"[memory_diary] 读取会话历史失败: {e}")
             return []
@@ -146,14 +152,16 @@ class ServiceMixin:
                 )
                 platform = str(umo or "").split(":", 1)[0]
                 try:
-                    resolved = await self._maybe_await(
-                        resolver(
-                            umo=umo,
-                            conversation_persona_id=conv_pid,
-                            platform_name=platform,
-                            provider_settings=None,
-                        )
-                    )
+                    # 4.30 仅接收 umo 和 platform_name，已在会话配置里解析覆盖项。
+                    # 用签名区分调用方式，避免把解析器内部的 TypeError 当作版本差异。
+                    params = inspect.signature(resolver).parameters
+                    accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+                    kwargs = {"umo": umo, "platform_name": platform}
+                    if "conversation_persona_id" in params or accepts_kwargs:
+                        kwargs["conversation_persona_id"] = conv_pid
+                    if "provider_settings" in params or accepts_kwargs:
+                        kwargs["provider_settings"] = None
+                    resolved = await self._maybe_await(resolver(**kwargs))
                     sel_id, persona = resolved[0], resolved[1]
                 except Exception:
                     if strict:
@@ -189,8 +197,9 @@ class ServiceMixin:
                         "id": str(sel_id),
                         "name": str(name),
                         "prompt": prompt,
+                        # 新接口取到的会话默认人格已包含用户覆盖项，不能拿它和自己比较。
                         "is_default": await self._is_default_persona(
-                            pm, umo, str(sel_id)
+                            pm, umo if "conversation_persona_id" in kwargs else None, str(sel_id)
                         ),
                     }
 
@@ -300,7 +309,7 @@ class ServiceMixin:
                 return prompt.strip()
         return ""
 
-    async def _is_default_persona(self, pm, umo: str, persona_id: str) -> bool:
+    async def _is_default_persona(self, pm, umo: str | None, persona_id: str) -> bool:
         """persona_id 是否就是当前默认人格（决定日记是否落到 legacy 命名空间）。"""
         pid = str(persona_id or "")
         if not pid:
@@ -383,7 +392,8 @@ class ServiceMixin:
         return legacy if use_legacy else exact
 
     async def _diary_identity_info(self, umo: str, sender_id, *, strict: bool = False,
-                                   expected_persona: str | None = None) -> tuple:
+                                   expected_persona: str | None = None,
+                                   return_persona_id: bool = False) -> tuple:
         """返回当前日记的存储身份与人格名。联动严格模式在无法识别人格时返回空身份。"""
         base = str(sender_id or "")
         if not base:
@@ -427,7 +437,7 @@ class ServiceMixin:
             if strict:
                 return "", ""
             raise
-        return identity, str(info.get("name") or pid)
+        return identity, pid if return_persona_id else str(info.get("name") or pid)
 
     async def _diary_identity(self, umo: str, sender_id) -> str:
         """只要身份字符串的便捷封装（见 _diary_identity_info）。"""
@@ -459,6 +469,8 @@ class ServiceMixin:
             ).strip()
             if not content:
                 continue
+            if any(self._is_binding_command(line) for line in content.splitlines()):
+                continue
             speaker = "用户" if role == "user" else "我"
             lines.append(f"{speaker}: {content}")
         return "\n".join(lines)
@@ -473,6 +485,12 @@ class ServiceMixin:
         "日记状态",
         "日记范围",
         "日记帮助",
+        "绑定日记",
+        "解绑日记",
+        "日记群标识",
+        "diary_bind",
+        "diary_unbind",
+        "diary_group_ref",
         "注入日记",
         "记一下",
         "记住",
@@ -516,7 +534,14 @@ class ServiceMixin:
         if s[0] in "/!！.。#":
             body = s.lstrip("/!！.。#").lower()
             return any(body.startswith(cmd) for cmd in cls._OP_USER_COMMANDS)
-        return s.lower() in cls._OP_USER_COMMANDS
+        return s.lower() in cls._OP_USER_COMMANDS or cls._is_binding_command(s)
+
+    @staticmethod
+    def _is_binding_command(text):
+        parts = str(text or "").strip().lstrip("/!！.。#").lower().split(maxsplit=1)
+        return bool(parts and parts[0] in {
+            "绑定日记", "解绑日记", "日记群标识", "diary_bind", "diary_unbind", "diary_group_ref",
+        })
 
     @classmethod
     def _filter_diary_ops(cls, convo_text: str) -> str:
@@ -546,7 +571,8 @@ class ServiceMixin:
             text = strip_prompt_scaffold(
                 self._content_to_text(msg.get("content", ""))
             ).strip()
-            if not text or self._is_op_command(text):
+            if (not text or self._is_op_command(text)
+                    or any(self._is_binding_command(line) for line in text.splitlines())):
                 continue
             if is_explicit_message(text) and text not in items:
                 items.append(text)
@@ -1648,7 +1674,7 @@ class ServiceMixin:
                 sender_id,
                 sender_name,
                 is_group=is_group,
-                scope=str(scope_from_event(event)),
+                scope=str(self._event_scope(event)),
                 allow_life=False,
                 extra_material=extra_material,
                 requested_mode="full",
@@ -1760,7 +1786,10 @@ class ServiceMixin:
         if auto_ratio > 0 and ratio >= auto_ratio and not state["auto_written"]:
             # v0.7.7：写入目标按当前会话人格取存储身份——写的是 diary_<身份>.zip，
             # 互斥锁的粒度也跟着身份走（同一用户不同人格各写各的本子）。
-            sender_id = await self._diary_identity(umo, event.get_sender_id())
+            owner = self._event_owner(event)
+            if not owner:
+                return
+            sender_id = await self._diary_identity(umo, owner)
             if sender_id in self._writing or self._terminated:
                 return
             self._writing.add(sender_id)
@@ -1877,7 +1906,7 @@ class ServiceMixin:
         try:
             if event.get_group_id():
                 return
-            sender_id = str(event.get_sender_id() or "").strip()
+            sender_id = self._event_owner(event)
             umo = str(getattr(event, "unified_msg_origin", "") or "").strip()
             if not sender_id or not umo:
                 return
@@ -1888,9 +1917,14 @@ class ServiceMixin:
             except Exception:
                 name = ""
             rec = self._auto_users.get(sender_id)
-            if rec and rec.get("umo") == umo and rec.get("name") == name:
+            stamp = self._auto_link_stamp(event, sender_id)
+            if stamp is None:
+                return
+            if (rec and rec.get("umo") == umo and rec.get("name") == name
+                    and rec.get("diary_link") == stamp.get("diary_link")):
                 return
             self._auto_users[sender_id] = {
+                **stamp,
                 "umo": umo,
                 "name": name,
                 "updated": self._now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -1929,7 +1963,10 @@ class ServiceMixin:
             ):
                 continue
             sender_id = parts[-1].strip()
-            if not sender_id:
+            # Historical UMOs do not attest the bot account. Linked users must
+            # register from a current, verified private event.
+            if (not sender_id or not self._links.refresh()
+                    or sender_id in self._links.by_user or "::p::" in sender_id):
                 continue
             if not self._is_allowed(sender_id):
                 continue  # 白名单外的用户不补进定时自动写日记名单
@@ -2225,7 +2262,7 @@ class ServiceMixin:
             if sender_id in done:
                 # 今天已经处理过（含失败/跳过），不再重复写
                 continue
-            if not self._is_allowed(sender_id):
+            if not self._valid_auto_route(sender_id, rec):
                 # 真正触发前再过一遍白名单：管理员收紧名单后无需重启，
                 # 已登记的用户也不再被写
                 skipped += 1
@@ -2239,6 +2276,8 @@ class ServiceMixin:
             # v0.7.7：写入目标按该用户私聊会话的当前人格取存储身份；
             # 完成登记仍按原始 sender（每用户每天只尝试一次，与人格无关）
             diary_id = await self._diary_identity(umo, sender_id)
+            if not self._valid_auto_route(sender_id, rec):
+                continue
             if diary_id in self._writing:
                 # 同一用户已有写日记流程（手动/哨兵/定时）在进行，避免并发重写 zip
                 skipped += 1
@@ -2301,6 +2340,8 @@ class ServiceMixin:
                 err = f"自动写日记异常：{e}"
             finally:
                 self._writing.discard(diary_id)
+            if not self._valid_auto_route(sender_id, rec):
+                continue
             if diary:
                 wrote += 1
                 await self._notify_auto_diary_success(umo, diary)

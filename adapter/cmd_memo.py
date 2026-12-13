@@ -8,7 +8,6 @@
 from astrbot.api.event import AstrMessageEvent
 
 from ..memory_diary.log import logger
-from ..memory_diary.scope import scope_from_event
 from .compat import SessionController, session_waiter, _SESSION_WAITER_OK
 
 
@@ -23,7 +22,7 @@ class MemoCommandsMixin:
             return
         # v0.7.7 人格隔离：备忘跟随当前人格的日记本
         sender_id = await self._diary_identity(
-            event.unified_msg_origin, event.get_sender_id()
+            event.unified_msg_origin, self._event_owner(event)
         )
         raw_text = event.message_str or ""
         # P3-13：零宽/方向控制字符只用于「判定指令与内容」，备忘内容一律保存原文——
@@ -47,12 +46,12 @@ class MemoCommandsMixin:
             )
             return
 
-        is_group = scope_from_event(event).is_group
+        is_group = self._event_scope(event).is_group
         total, saved = self._append_memo(
             sender_id,
             note,
             scene="group" if is_group else "private",
-            scope=str(scope_from_event(event)),
+            scope=str(self._event_scope(event)),
         )
         if not saved:
             # P2-5 修复：保存失败必须明说，不能谎报"已记下"
@@ -97,7 +96,7 @@ class MemoCommandsMixin:
             )
             return
         sender_id = await self._diary_identity(
-            event.unified_msg_origin, event.get_sender_id()
+            event.unified_msg_origin, self._event_owner(event)
         )
         memos = self._load_memos(sender_id)
         if not memos:
@@ -125,6 +124,7 @@ class MemoCommandsMixin:
         """删除备忘（仅私聊）：先列出，再回复序号删一条或「全部」清空，60 秒内有效。（``main.memo_delete`` 的实现）"""
         if not self._should_respond(event):
             return
+        still_authorized = self._binding_guard(event)
         if event.get_group_id():
             yield event.plain_result(
                 await self._say(
@@ -135,7 +135,7 @@ class MemoCommandsMixin:
             )
             return
         sender_id = await self._diary_identity(
-            event.unified_msg_origin, event.get_sender_id()
+            event.unified_msg_origin, self._event_owner(event)
         )
         memos = self._load_memos(sender_id)
         if not memos:
@@ -167,6 +167,10 @@ class MemoCommandsMixin:
         async def memo_delete_waiter(
             controller: SessionController, ev: AstrMessageEvent
         ):
+            if not still_authorized(ev):
+                controller.stop()
+                await ev.send(ev.plain_result("📖 身份或绑定已变化，请重新发起指令。"))
+                return
             # P3-14：不可见字符只影响「取消/全部/序号」判断，剥离后不回写消息
             text = self._strip_invisible(ev.message_str or "").strip()
             if self._is_cancel(text):

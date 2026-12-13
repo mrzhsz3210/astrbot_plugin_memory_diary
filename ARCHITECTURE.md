@@ -15,6 +15,7 @@ main.py                         插件注册 + 组装 + @filter.* 入口薄壳�
 │   ├── mood_sources.py         读取本轮角色心情信号，区分外部主导与辅助影响
 │   ├── gate.py                 指令闸门：多 AI 防冲突、白名单一次性提示、参数解析/不可见字符
 │   ├── cmd_help_persona.py     /日记帮助、/形象
+│   ├── cmd_binding.py          私聊两端确认、状态与解绑、QQ 群参数查询
 │   ├── cmd_memo.py             /记一下、/查看备忘、/删除备忘
 │   ├── cmd_search.py           /回忆、memory_diary_search（继承 event 身份/作用域）
 │   ├── cmd_write.py            /写日记
@@ -47,6 +48,9 @@ main.py                         插件注册 + 组装 + @filter.* 入口薄壳�
     ├── mood_style.py           标准快照到四档强度、单轴与复合文风提示的纯函数
     ├── current_self.py         交接信签名对象、滚段/整篇重写、活动锚点与原文归档
     ├── scope.py                MemoryScope、具体群隔离与单向共享（v0.7 收口）
+    ├── binding.py              端点、短期绑定与回执、独立签名的持久关系表
+    ├── identity.py             从可信事件解析日记主人和群范围，复核延迟授权
+    ├── binding_merge.py        绑定后按人格预览并补入缺失日期、保留原件和重签
     ├── search.py               统一证据检索、文档构建与线性回退
     ├── search_index.py         按 sender 隔离的内存 SQLite FTS、BM25、LRU 与失效
     ├── search_assist.py        严格 JSON 辅助边界与明确历史指代识别
@@ -134,6 +138,12 @@ async def diary_status(self, event: AstrMessageEvent):
 4. **无 AstrBot 环境**：`import memory_diary.core` 仍可成功（日志静默丢弃，
    不依赖标准库 logging），方便单元测试和复用。
 5. **发布打包**：`adapter/` 是运行时目录，发布包的文件清单需要包含它。
+
+## 跨入口绑定的约束
+
+聊天读写先用 `_event_address(event)` 核对实际发送者、白名单和入口，得到原主人及读写范围，再按原主人和当前会话人格选本。空主人必须拒绝。会话地址、消息投递、注入去重和平台管理员权限继续使用实际事件，不能用日记主人替换平台上的发送者。QQ 官方群的成员 ID 只在管理员配置的确切绑定编号、应用、实例、群和成员下指向原群。其他群按原有规则隔离。
+
+绑定表和确认码不进日记 ZIP。配对、撤销与合并的提交阶段同步执行，依赖单个 AstrBot 进程独占数据目录。预览和确认之间重新检查人格、绑定及两本文件的摘要。只在当前身份与权限仍有效时执行交互回调。阅读器、外部凭证和导入包继续校验归档身份。回归使用 `tests/run.py -k binding`，再运行全量。
 
 ## 回归验证
 

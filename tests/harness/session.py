@@ -116,6 +116,9 @@ def _install_one(module) -> None:
                         messages=reply.get("messages"),
                         captured_dir=event.captured_dir,
                     )
+                    for attr in ("get_platform_name", "get_platform_id", "bot"):
+                        if hasattr(event, attr):
+                            setattr(ev, attr, getattr(event, attr))
                     await func(controller, ev)
                     event.sent.extend(ev.sent)
                     event.captured_files.extend(ev.captured_files)

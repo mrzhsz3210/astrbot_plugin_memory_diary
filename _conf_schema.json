@@ -111,6 +111,12 @@
     "hint": "默认空 = 每个具体群完全隔离。格式：当前群ID=来源群ID1,来源群ID2；多条规则用英文分号分隔。A=B 只表示 A 可读 B，不影响 B，也绝不会把私聊内容共享进群。旧的无群号群段落不会进入任何群",
     "default": ""
   },
+  "qq_linked_groups": {
+    "description": "QQ 群绑定（高级）",
+    "type": "string",
+    "hint": "默认空，个人绑定不会打通群。管理员确认同群、同一位成员后，填写 绑定编号/官方群OpenID/成员OpenID=原群号，多条用英文分号分隔。仅匹配已验证的 OneBot 原入口和 QQ 官方新入口。匹配后按原群号读写，请勿跨群填写。解绑后失效。",
+    "default": ""
+  },
   "external_material_retention_days": {
     "description": "外部素材保留天数（高级）",
     "type": "int",

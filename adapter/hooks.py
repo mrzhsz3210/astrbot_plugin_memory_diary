@@ -14,7 +14,6 @@ from astrbot.api.provider import ProviderRequest
 from ..memory_diary.common import strip_trailing_decorations
 from ..memory_diary.constants import INJECT_TEMPLATE
 from ..memory_diary.log import logger
-from ..memory_diary.scope import scope_from_event
 from ..memory_diary.search import search_diaries
 from ..memory_diary.search_assist import has_explicit_history_reference, history_recall_query
 from ..memory_diary.token_estimator import estimate_text
@@ -47,6 +46,8 @@ class EventHooksMixin:
         # 附录 A 修复：白名单外用户在私聊发指令时给一次性提示（群聊/普通闲聊静默）
         await self._maybe_hint_whitelist_denied(event)
         sender_id = str(event.get_sender_id() or "")
+        if self._is_binding_command(self._strip_invisible(event.message_str or "")):
+            return
         if not self._is_allowed(sender_id):
             self._auto_users.pop(sender_id, None)
             for task in list(getattr(self, "_diary_tasks", set())):
@@ -55,6 +56,8 @@ class EventHooksMixin:
             for task in list(getattr(self, "_image_tasks", set())):
                 if self._image_task_owners.get(task) == sender_id:
                     task.cancel()
+            return
+        if not self._event_owner(event):
             return
         # 登记私聊会话（供每天定时自动写日记主动通知），并惰性启动后台任务
         try:
@@ -155,10 +158,10 @@ class EventHooksMixin:
         query = history_recall_query(text)
         if not query:
             return
-        current_scope = str(scope_from_event(event))
+        current_scope = str(self._event_scope(event))
         # v0.7.7 人格隔离：按需回源同样只能命中当前人格名下的日记
         identity = await self._diary_identity(
-            event.unified_msg_origin, event.get_sender_id()
+            event.unified_msg_origin, self._event_owner(event)
         )
         result = search_diaries(
             self, identity, query,
@@ -190,12 +193,12 @@ class EventHooksMixin:
             return
         sender = str(event.get_sender_id() or "")
         text = strip_trailing_decorations(self._strip_invisible(event.message_str or "")).strip()
-        scope = str(scope_from_event(event))
+        scope = str(self._event_scope(event))
         if (not sender or sender == str(event.get_self_id()) or not text or text.startswith("/")
                 or self._is_op_command(text) or scope == "group:unknown"):
             return
         umo = event.unified_msg_origin
-        identity = await self._diary_identity(umo, sender)
+        identity = await self._diary_identity(umo, self._event_owner(event))
         message_id = getattr(getattr(event, "message_obj", None), "message_id", None)
         token = str(message_id) if message_id not in (None, "") else uuid4().hex
         turn_id = hashlib.sha256(f"{umo}\0{token}".encode()).hexdigest()
@@ -242,8 +245,10 @@ class EventHooksMixin:
         # P3-11：判定异常必须 fail-closed（与 _is_allowed 的原则一致）——宁可这一轮
         # 不注入，也不要在身份不明时把日记塞进请求里。
         try:
-            if not self._is_allowed(event.get_sender_id()):
+            if (not self._event_owner(event)
+                    or self._is_binding_command(self._strip_invisible(event.message_str or ""))):
                 return
+            still_authorized = self._binding_guard(event)
         except Exception as e:
             logger.warning(
                 f"[memory_diary] 白名单判定异常，按拒绝处理（fail-closed，本轮跳过）: {e}"
@@ -265,6 +270,10 @@ class EventHooksMixin:
             reset_flagged = umo0 in self._reset_pending
             self._reset_pending.discard(umo0)
             if reset_flagged or not req.contexts:
+                if self._links.has_boundary(umo0):
+                    # On some versions /reset preserves the CID. Verify the actual
+                    # history is empty before dropping the previous conversation cut.
+                    await self._get_history(umo0)
                 cid0 = await self._curr_cid(umo0)
                 # P1-4：状态按 (umo, sender) 命名空间化，命中判定用当前发送者的键
                 key0 = self._inject_state_key(
@@ -309,7 +318,7 @@ class EventHooksMixin:
             logger.warning(f"[memory_diary] 上下文哨兵异常: {e}")
 
         try:
-            if scope_from_event(event).is_group or not self._companion_yield_active():
+            if self._event_scope(event).is_group or not self._companion_yield_active():
                 await self._maybe_inject_context_recall(event, req)
         except Exception as e:
             logger.warning(f"[memory_diary] 按需历史召回异常，已安静跳过: {e}")
@@ -317,13 +326,15 @@ class EventHooksMixin:
         # 2) 注入日记（自动 + 手动追加）
         try:
             sender_id = event.get_sender_id()
-            current_scope = str(scope_from_event(event))
-            in_group = scope_from_event(event).is_group
+            current_scope = str(self._event_scope(event))
+            in_group = self._event_scope(event).is_group
             umo = event.unified_msg_origin
             # v0.7.7 人格隔离：注入的日记来自当前人格名下的日记本；
             # 注入去重/代际状态键仍按原始 sender（与 reset/response 钩子同口径）
-            identity = await self._diary_identity(umo, sender_id)
+            identity = await self._diary_identity(umo, self._event_owner(event))
             cid = await self._curr_cid(umo)
+            if not still_authorized():
+                return
             # P1-4：注入去重/代际状态按 (umo, sender) 命名空间化；私聊键就是 umo
             state_key = self._inject_state_key(umo, sender_id, in_group)
 
@@ -391,6 +402,8 @@ class EventHooksMixin:
                         identity, umo, in_group, diary, names,
                         is_new_generation=not seeded,
                     )
+                    if not still_authorized():
+                        return
                     inject_diary = (
                         diary + "\n\n" + ann_block if ann_block else diary
                     )
@@ -444,6 +457,8 @@ class EventHooksMixin:
                 is_new_generation=not seeded,
             )
             inject_diary = diary + ("\n\n" + ann_block if ann_block else "")
+            if not still_authorized():
+                return
             self._deliver_inject(req, INJECT_TEMPLATE.format(diary=inject_diary))
             logger.info(f"[memory_diary] 已在新会话为用户 {sender_id} 注入日记")
         except Exception as e:

@@ -15,6 +15,10 @@
 
 ## 运行方式（推荐，无需 pytest）
 
+跨入口绑定可用 `python tests/run.py -k test_binding` 单独回归。用带有 aiocqhttp 和 botpy 的 AstrBot 环境运行 `python tests/smoke_qq_binding.py`，可让真实适配器解析离线构造的 OneBot、QQ 官方 WebSocket 与 Webhook 消息，通过注册指令核对共用、隔离及解绑。不会连接 QQ。
+
+需要验证覆盖升级时，设置 `ASTRBOT_CORE` 指向 AstrBot 源码，运行 `python tests/package_smoke.py 候选包.zip --upgrade-from 旧版包.zip`。候选包保留打包工具给出的文件名。建议以 v0.7.8 或更新版本为起点。脚本在独立临时实例安装旧包，建立两份样例日记，覆盖安装后逐字节核对，接着验证绑定、合并、热重载、解绑和日记本页面。测试未配置 QQ 机器人，主动通知不可投递是预期行为。不要传入真实日记和迁移包。
+
 AstrBot 启动器的 venv 里通常没有 pytest，所以提供了独立 runner。在**仓库根目录**执行：
 
 ```powershell

@@ -53,6 +53,7 @@ class CompanionBridgeMixin:
         self._companion_api = None
         self._companion_last_attempt = float("-inf")
         self._companion_sender_scopes = {}
+        self._companion_endpoints = {}
         self._companion_shape = None
         self._companion_failure_count = 0
         self._companion_last_error = ""
@@ -222,6 +223,8 @@ class CompanionBridgeMixin:
             return
         scopes = self._companion_sender_scopes.setdefault(sender_id, set())
         scopes.add((platform, account_id, umo))
+        self._companion_endpoints[(sender_id, umo)] = self._chat_endpoint(event)
+        self._cap_state(self._companion_endpoints)
         self._cap_state(self._companion_sender_scopes)
 
     def _companion_user_window(self, context):
@@ -291,14 +294,29 @@ class CompanionBridgeMixin:
             return None
         if not self._is_allowed(sender_id):
             raise PermissionError("陪伴插件请求的身份不在白名单内")
-        return sender_id, origins.pop()
+        origin = origins.pop()
+        if not self._companion_owner(sender_id, origin):
+            return None
+        return sender_id, origin
+
+    def _companion_owner(self, sender, origin):
+        if not self._links.refresh() or not self._is_allowed(sender):
+            return ""
+        if sender not in self._links.by_user:
+            return sender
+        endpoint = self._companion_endpoints.get((sender, origin))
+        owner = self._links.owner(endpoint) if endpoint else ""
+        return owner if owner and self._is_allowed(owner) else ""
 
     async def _companion_diary_identity(self, context) -> str | None:
         window = self._companion_user_window(context)
         if not window:
             return None
         sender_id, umo = window
-        diary_id, _ = await self._diary_identity_info(umo, sender_id, strict=True)
+        base = self._companion_owner(sender_id, umo)
+        diary_id, _ = await self._diary_identity_info(umo, base, strict=True)
+        if base != self._companion_owner(sender_id, umo):
+            return None
         return diary_id or None
 
     def _companion_search(self, sender_id: str, query: str, limit: int, deadline=None) -> list:
@@ -414,14 +432,15 @@ class CompanionBridgeMixin:
         if partner and (not isinstance(partner, dict) or partner.get("kind") != "user"
                         or partner.get("id") != meta["user_id"]):
             return None
+        base = self._companion_owner(sender, umo)
         owner, _ = await self._diary_identity_info(
-            umo, sender, strict=True, expected_persona=meta.get("persona_id") or "",
+            umo, base, strict=True, expected_persona=meta.get("persona_id") or "",
         )
         if not owner:
             return None
 
         def permitted():
-            return (self._companion_is_active()
+            return (self._companion_is_active() and self._companion_owner(sender, umo) == base
                     and self._companion_find_star(COMPANION_PLUGIN_ID) is not None
                     and bool({"*", COMPANION_PLUGIN_ID} & self._activity_sources())
                     and "write" in self._companion_registration_shape()[2]

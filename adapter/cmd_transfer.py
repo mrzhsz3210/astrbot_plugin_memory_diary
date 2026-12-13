@@ -32,7 +32,7 @@ class TransferCommandsMixin:
         # 路径 1：aiocqhttp / NapCat 原生接口（新版 NapCat 不支持消息内嵌 file 段，
         # 会报 file segment without file_id is unsupported）
         client = getattr(event, "bot", None)
-        if client is not None:
+        if client is not None and str(event.get_sender_id()).isdecimal():
             try:
                 await client.api.call_action(
                     "upload_private_file",
@@ -62,6 +62,7 @@ class TransferCommandsMixin:
         """导出自己的迁移包（仅私聊）：日记 zip + 本人的派生签名钥匙，发 QQ 文件。（``main.export_diary`` 的实现）"""
         if not self._should_respond(event):
             return
+        still_authorized = self._binding_guard(event)
         if event.get_group_id():
             yield event.plain_result(
                 await self._say(
@@ -74,7 +75,7 @@ class TransferCommandsMixin:
 
         # v0.7.7 人格隔离：导出的是当前人格名下的日记本
         sender_id = await self._diary_identity(
-            event.unified_msg_origin, event.get_sender_id()
+            event.unified_msg_origin, self._event_owner(event)
         )
         if self._secret_key() is None:
             yield event.plain_result(
@@ -113,6 +114,9 @@ class TransferCommandsMixin:
                     "并提醒他：这把钥匙只动得了自己这份日记，但也别转发给别人。两三句话以内。",
                 )
             )
+            if not still_authorized():
+                yield event.plain_result("📖 身份或绑定已变化，已停止发送。")
+                return
             if await self._send_export_file(event, export_path):
                 yield event.plain_result(
                     await self._say(
@@ -153,6 +157,7 @@ class TransferCommandsMixin:
         """导入自己的迁移包（仅私聊）：直接把 /导出日记 收到的迁移包发给我。（``main.import_diary`` 的实现）"""
         if not self._should_respond(event):
             return
+        still_authorized = self._binding_guard(event)
         if event.get_group_id():
             yield event.plain_result(
                 await self._say(
@@ -187,6 +192,10 @@ class TransferCommandsMixin:
         async def diary_import_waiter(
             controller: SessionController, ev: AstrMessageEvent
         ):
+            if not still_authorized(ev):
+                controller.stop()
+                await ev.send(ev.plain_result("📖 身份或绑定已变化，请重新发起指令。"))
+                return
             # P3-14：取消口令要先剥不可见字符再判断（只判断，不回写消息）
             if self._is_cancel(self._strip_invisible(ev.message_str or "")):
                 await ev.send(
@@ -262,8 +271,10 @@ class TransferCommandsMixin:
                     pass
                 # v0.7.7 人格隔离：导入安放进当前人格名下的日记本
                 import_identity = await self._diary_identity(
-                    ev.unified_msg_origin, ev.get_sender_id()
+                    ev.unified_msg_origin, self._event_owner(ev)
                 )
+                if not still_authorized(ev):
+                    raise ValueError("身份或绑定发生变化，请重新发起导入。")
                 mode = self._install_bundle(
                     import_identity, owner_id, key, entries, sender_name,
                     images=images, annotations=annotations,

@@ -13,12 +13,14 @@ from zoneinfo import ZoneInfo
 
 from .annotation import AnnotationMixin
 from .backup import BackupMixin
+from .binding import DiaryLinks
 from .chat_mood import ChatMoodMixin
 from .common import split_diary_identity, strip_invisible
 from .constants import PLUGIN_NAME, _STATE_CAP
 from .current_self import CurrentSelfMixin
 from .crypto import StorageCryptoMixin
 from .external_material import ExternalMaterialMixin
+from .identity import IdentityMixin
 from .illustration import IllustrationMixin
 from .imaging import ImagingMixin
 from .log import logger
@@ -29,6 +31,7 @@ from .trash import TrashMixin
 
 
 class MemoryDiaryCore(
+    IdentityMixin,
     ChatMoodMixin,
     StorageCryptoMixin,
     StorageMixin,
@@ -71,6 +74,12 @@ class MemoryDiaryCore(
         "日记状态",
         "日记范围",
         "日记帮助",
+        "绑定日记",
+        "解绑日记",
+        "日记群标识",
+        "diary_bind",
+        "diary_unbind",
+        "diary_group_ref",
         "注入日记",
         "记一下",
         "记住",
@@ -148,6 +157,7 @@ class MemoryDiaryCore(
         self._op_last: dict = {}
         # 签名密钥内存缓存（None 表示尚未加载；加载失败保持 None 并拒绝签名操作）
         self._key_cache = None
+        self._links = DiaryLinks(self.data_dir, lambda: self._secret_key())
         # reset 双保险：见到 /reset 指令文本时记入，下一次 LLM 请求按新代际处理（P0-1 补强）
         self._reset_pending: set = set()
         # 无效时区只警告一次
@@ -339,6 +349,9 @@ class MemoryDiaryCore(
         # 先标终止并停后台定时任务，避免插件卸载后继续写日记/发通知；
         # 置 _terminated 后即使还有旧 handler 被派发，也不会再新建任务（窄窗口防泄漏）。
         self._terminated = True
+        self._links.pending.clear()
+        self._links.previews.clear()
+        self._links.group_lookups.clear()
         await self._stop_chat_mood()
         task = getattr(self, "_auto_task", None)
         self._auto_task = None

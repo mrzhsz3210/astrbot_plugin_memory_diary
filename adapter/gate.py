@@ -30,10 +30,10 @@ class GateMixin:
           文本 @ 无法确认身份，宁可沉默也不抢话；
         - 群里没有任何 @：响应（广义兼容模式），除非配置开启"群里只响应@我的指令"。
         """
-        if not self._is_allowed(event.get_sender_id()):
+        if not self._event_owner(event):
             # 白名单外的用户：静默拒绝（不回复、不刷屏），只留 debug 日志
             logger.debug(
-                f"[memory_diary] 用户 {event.get_sender_id()} 不在白名单，已静默忽略指令"
+                "[memory_diary] 用户身份或白名单未通过，已静默忽略指令"
             )
             return False
         if not event.get_group_id():

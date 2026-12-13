@@ -39,6 +39,9 @@ class SettingsCommandsMixin:
             )
             return
         sender_id = event.get_sender_id()
+        if self._event_owner(event) != sender_id:
+            yield event.plain_result("📖 密码和外部写入凭证只能在原入口管理。")
+            return
         # message_str 含指令名本身（"/日记密码 设置 xxx"），先剥掉第一个 token。
         # 这里不用 _command_arg：它会剥 @提及，可能误伤含 @ 的密码；
         # 但零宽/方向控制字符必须先剥掉，否则密码会带着看不见的字符存进哈希。
@@ -210,6 +213,9 @@ class SettingsCommandsMixin:
             )
             return
         sender_id = event.get_sender_id()
+        if self._event_owner(event) != sender_id:
+            yield event.plain_result("📖 密码和外部写入凭证只能在原入口管理。")
+            return
         tokens = self._strip_invisible(event.message_str or "").strip().split()
         parts = tokens[1:]
 
@@ -316,7 +322,7 @@ class SettingsCommandsMixin:
         umo = event.unified_msg_origin
         # v0.7.7 人格隔离：状态页展示的是当前人格名下的日记本；
         # 哨兵/注入状态键仍按原始 sender（与 hooks 的状态命名空间一致）
-        diary_id = await self._diary_identity(umo, sender_id)
+        diary_id = await self._diary_identity(umo, self._event_owner(event))
         # 群聊里不展示个人日记统计与实例级校准观测（同群可见，属元数据暴露）；
         # 上下文占用/哨兵状态是群会话本身的信息，保留展示。
         in_group = bool(event.get_group_id())
@@ -432,11 +438,15 @@ class SettingsCommandsMixin:
             f"· 日记：{diary_info}",
             context_line,
         ]
+        if not in_group and sender_id in self._links.by_user:
+            is_origin = sender_id == self._event_owner(event)
+            role = "原入口" if is_origin else "已绑定入口"
+            lines.append(f"· 正在共用日记（{role}），发 /绑定日记 状态 查看详情。")
         # v0.7.7（Bug C）：外部删除/篡改告警——登记包凭空消失或全量验签失败，
         # 明示"疑似被外部改动/删除"并给出备份与官方恢复路径（仅私聊展示）
         if not in_group:
             try:
-                for item in self._vanished_diary_alerts(sender_id):
+                for item in self._vanished_diary_alerts(self._event_owner(event)):
                     lines.append(
                         f"· ⚠️ 疑似外部删除：日记包 {item['file']} 登记在册但已消失"
                         f"（可用备份 {len(item['backups'])} 份，发 /恢复日记 查看恢复）"
@@ -469,7 +479,7 @@ class SettingsCommandsMixin:
         """设置新上下文注入哪些日记：最新 / 全部 / 最近N天 / 时间段。（``main.diary_scope`` 的实现）"""
         if not self._should_respond(event):
             return
-        sender_id = event.get_sender_id()
+        sender_id = self._event_owner(event)
         # P2-3：不使用被空格截断的 scope 参数，直接解析原始消息（支持带空格的时间段写法）
         arg = self._command_arg(event)
         low = arg.lower()
@@ -557,7 +567,7 @@ class SettingsCommandsMixin:
 
         # v0.7.7 人格隔离：可注入的篇目来自当前人格名下的日记本
         diary_id = await self._diary_identity(
-            event.unified_msg_origin, sender_id
+            event.unified_msg_origin, self._event_owner(event)
         )
         corrupt = self._corrupt_notice(diary_id)
         if corrupt:

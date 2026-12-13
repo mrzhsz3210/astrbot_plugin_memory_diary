@@ -7,7 +7,6 @@ import json
 import re
 
 from ..memory_diary.constants import PLUGIN_NAME
-from ..memory_diary.scope import scope_from_event
 
 
 _REPORTERS = "memory_diary.activity_reporters.v1"
@@ -93,10 +92,12 @@ class PluginActivityMixin:
     async def _activity_target(self, event):
         allowed = getattr(event, "plugins_name", None)
         sender = str(event.get_sender_id() or "")
-        scope = str(scope_from_event(event))
+        base, scene = self._event_address(event)
+        scope = str(scene)
         umo = str(event.unified_msg_origin or "")
         if (not _enabled_in_window(PLUGIN_NAME, allowed) or not sender
-                or sender == str(event.get_self_id()) or not self._is_allowed(sender)
+                or sender == str(event.get_self_id()) or not base
+                or self._is_binding_command(self._strip_invisible(event.message_str or ""))
                 or not umo or scope in ("group:unknown", "group:legacy-unknown")):
             return None
         parts = umo.split(":", 2)
@@ -104,7 +105,7 @@ class PluginActivityMixin:
         if len(parts) != 3 or not parts[0] or parts[1] != expected or not parts[2]:
             return None
         owner, _ = await self._diary_identity_info(
-            umo, sender, strict=getattr(self.context, "persona_manager", None) is not None,
+            umo, base, strict=getattr(self.context, "persona_manager", None) is not None,
         )
         return (owner, scope) if owner else None
 
@@ -131,6 +132,7 @@ class PluginActivityMixin:
         source = self._permitted_activity_star(star, sources, allowed)
         if not source:
             return None
+        still_authorized = self._binding_guard(event)
         target = await self._activity_target(event)
         if target is None:
             return None
@@ -140,7 +142,7 @@ class PluginActivityMixin:
         umo = str(event.unified_msg_origin)
 
         def permitted():
-            return (getattr(star, "star_cls", None) is plugin
+            return (still_authorized() and getattr(star, "star_cls", None) is plugin
                     and any(s is star for s in self._activity_stars())
                     and self._permitted_activity_star(star, self._activity_sources(), allowed) == source
                     and self._activity_window_allows(umo, source))
@@ -170,13 +172,16 @@ class PluginActivityMixin:
         if kind == "reply":
             if echo in echoes or (source == "astrbot_reply" and any(digest == fingerprint for _, digest in echoes)):
                 return
+        still_authorized = self._binding_guard(event)
         target = await self._activity_target(event)
         if target is None:
             return
         key = json.dumps([event.unified_msg_origin, str(msg_id), tool_name, outcome, text], ensure_ascii=False)
         event_id = hashlib.sha256(key.encode()).hexdigest()
         summary = f"工具 {tool_name} 返回：{text}" if tool_name else text
-        item, _ = await self._queue_plugin_activity(target, source, event_id, summary, kind=kind, outcome=outcome)
+        item, _ = await self._queue_plugin_activity(
+            target, source, event_id, summary, kind=kind, outcome=outcome, permitted=still_authorized
+        )
         if tool_name and item is not None:
             event.set_extra(_TOOL_ECHOES, {*echoes, echo})
 

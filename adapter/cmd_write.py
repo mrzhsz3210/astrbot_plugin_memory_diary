@@ -9,7 +9,6 @@ from astrbot.api.event import AstrMessageEvent
 
 from ..memory_diary.constants import ERR_NO_DIARY
 from ..memory_diary.log import logger
-from ..memory_diary.scope import scope_from_event
 
 
 class WriteCommandsMixin:
@@ -32,8 +31,9 @@ class WriteCommandsMixin:
         if not self._should_respond(event):
             return
         umo = event.unified_msg_origin
+        still_authorized = self._binding_guard(event)
         # v0.7.7 人格隔离：写/读/冷却/互斥都按当前人格的存储身份走
-        sender_id = await self._diary_identity(umo, event.get_sender_id())
+        sender_id = await self._diary_identity(umo, self._event_owner(event))
         sender_name = event.get_sender_name() or event.get_sender_id()
 
         arg = self._command_arg(event).lower()
@@ -103,8 +103,10 @@ class WriteCommandsMixin:
                 )
                 return
 
+        if not still_authorized():
+            return
         full_before = self._full_diary_count_today(
-            sender_id, str(scope_from_event(event))
+            sender_id, str(self._event_scope(event))
         )
         # 双向互斥：手动写期间也要占住 _writing。只做开头的“检查”是不够的——
         # 手动写要等 LLM 生成（数秒到数十秒），这期间哨兵/每天定时的自动写仍会
@@ -120,8 +122,8 @@ class WriteCommandsMixin:
                 umo,
                 sender_id,
                 sender_name,
-                is_group=scope_from_event(event).is_group,
-                scope=str(scope_from_event(event)),
+                is_group=self._event_scope(event).is_group,
+                scope=str(self._event_scope(event)),
                 requested_mode=requested_mode,
             )
         finally:
@@ -173,7 +175,7 @@ class WriteCommandsMixin:
             max_full = 1
         if requested_mode == "full" and max_full > 0:
             full_after = self._full_diary_count_today(
-                sender_id, str(scope_from_event(event))
+                sender_id, str(self._event_scope(event))
             )
             if full_after > full_before:
                 remaining = max(0, max_full - full_after)
@@ -208,4 +210,5 @@ class WriteCommandsMixin:
                 f"{self._image_macro_to_placeholder(diary_content)}"
             )
 
-        yield event.plain_result(notice)
+        if still_authorized():
+            yield event.plain_result(notice)

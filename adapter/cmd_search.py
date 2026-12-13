@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 
 from ..memory_diary.log import logger
-from ..memory_diary.scope import scope_from_event
 from ..memory_diary.search import normalize_evidence_type, search_diaries, search_diary_queries
 from ..memory_diary.search_assist import (
     merge_evidence_results,
@@ -120,11 +119,14 @@ class SearchCommandsMixin:
 
     async def _assisted_search(self, event, query: str, **kwargs):
         # v0.7.7 人格隔离：搜索只能命中当前人格名下的日记
+        still_authorized = self._binding_guard(event)
         identity = await self._diary_identity(
-            event.unified_msg_origin, event.get_sender_id()
+            event.unified_msg_origin, self._event_owner(event)
         )
         expansion = bool(self.config.get("search_query_expansion_enabled", False))
         rerank = bool(self.config.get("search_rerank_enabled", False))
+        if not still_authorized():
+            return {"results": []}
         if not expansion and not rerank:
             return search_diaries(self, identity, query, **kwargs)
         limit = kwargs.get("limit", 20)
@@ -139,6 +141,8 @@ class SearchCommandsMixin:
                 "（不记录关键词或日记正文）"
             )
         kwargs["offset"] = 0
+        if not still_authorized():
+            return {"results": []}
         kwargs["limit"] = 20 if rerank else max(20, int(limit or 20))
         searches = search_diary_queries(self, identity, list(dict.fromkeys(queries)), **kwargs)
         if expansion:
@@ -149,6 +153,8 @@ class SearchCommandsMixin:
         candidates = merge_evidence_results(searches)
         if rerank:
             candidates = await self._rerank_search_candidates(event, query, candidates)
+        if not still_authorized():
+            return {"results": []}
         return {
             "results": candidates[:max(1, int(limit or 20))],
             "total": len(candidates),
@@ -173,7 +179,7 @@ class SearchCommandsMixin:
                 "用法：/回忆 [全部|私人随笔] 关键词 [更多关键词]。多个关键词需同时命中。"
             )
             return
-        current_scope = str(scope_from_event(event))
+        current_scope = str(self._event_scope(event))
         result = await self._assisted_search(
             event,
             query,
@@ -195,7 +201,7 @@ class SearchCommandsMixin:
         max_results: int = 5,
         evidence_type: str = "user",
     ) -> str:
-        if not self._is_allowed(event.get_sender_id()) or not bool(
+        if not self._event_owner(event) or not bool(
             self.config.get("local_search_enabled", True)
         ):
             return "本地日记搜索不可用。"
@@ -204,7 +210,7 @@ class SearchCommandsMixin:
         day = str(day or "").replace("-", "")
         if day and (len(day) != 8 or not day.isdigit()):
             return "day 必须是 YYYYMMDD 或 YYYY-MM-DD。"
-        current_scope = str(scope_from_event(event))
+        current_scope = str(self._event_scope(event))
         result = await self._assisted_search(
             event,
             query,

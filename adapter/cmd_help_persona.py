@@ -49,6 +49,8 @@ class HelpPersonaCommandsMixin:
             "· /恢复日记 —— 私聊专用：从回收站找回最近删除的日记\n"
             "· /导出日记 —— 私聊：把自己的日记和签名钥匙打包发给你，用于换设备迁移\n"
             "· /导入日记 —— 私聊：把迁移包发给我，验签通过后自动安放日记\n"
+            "· /绑定日记 —— 原机器人私聊发起，两端确认后共用日记。查看、合并或解除请发 /绑定日记 状态、/绑定日记 合并、/解绑日记\n"
+            "· /日记群标识 —— QQ 官方群里获取管理员核对编号，个人绑定不会自动共享群记录\n"
             "· /日记状态 —— 查看上下文占用、日记篇数、哨兵状态\n"
             "· /日记范围 —— 设置新上下文注入哪些日记：最新 / 全部 / 最近N天 / 时间段 / 默认\n"
             "· /注入日记 范围 —— 主动让她现在就读指定日记（下一句对话生效，本会话去重）\n"
@@ -115,7 +117,7 @@ class HelpPersonaCommandsMixin:
             )
             return
         # v0.7.7 人格隔离：形象档案跟随当前人格的日记本
-        sender_id = await self._diary_identity(umo, event.get_sender_id())
+        sender_id = await self._diary_identity(umo, self._event_owner(event))
         arg = self._strip_invisible(self._command_arg(event)).strip()
         parts = arg.split(None, 1)
         action = parts[0] if parts else ""

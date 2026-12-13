@@ -33,7 +33,7 @@ class AnnotationCommandsMixin:
         yield event.plain_result(
             self.annotations_view_text(
                 await self._diary_identity(
-                    event.unified_msg_origin, event.get_sender_id()
+                    event.unified_msg_origin, self._event_owner(event)
                 )
             )
         )
@@ -42,6 +42,7 @@ class AnnotationCommandsMixin:
         """把讨论收敛后的批注写回（仅私聊，需用户签字确认，可悬置）。（``main.writeback_annotation`` 的实现）"""
         if not self._should_respond(event):
             return
+        still_authorized = self._binding_guard(event)
         if event.get_group_id():
             yield event.plain_result("📖 批注是只给本人看的哦，请私聊我查看～")
             return
@@ -50,7 +51,7 @@ class AnnotationCommandsMixin:
             return
 
         umo = event.unified_msg_origin
-        sender_id = await self._diary_identity(umo, event.get_sender_id())
+        sender_id = await self._diary_identity(umo, self._event_owner(event))
         # 列之前先用同一个编号口径探一下有没有可写回的批注（无则直接给固定文案）
         try:
             has_any = self.annotation_by_index(sender_id, 1) is not None
@@ -81,6 +82,10 @@ class AnnotationCommandsMixin:
         async def annotation_writeback_waiter(
             controller: SessionController, ev: AstrMessageEvent
         ):
+            if not still_authorized(ev):
+                controller.stop()
+                await ev.send(ev.plain_result("📖 身份或绑定已变化，请重新发起指令。"))
+                return
             text = self._strip_invisible(ev.message_str or "").strip()
             if self._is_cancel(text):
                 await ev.send(
@@ -128,6 +133,9 @@ class AnnotationCommandsMixin:
                             "📖 这次没聊出能写回的内容，批注原样保留。"
                         )
                     )
+                    controller.stop()
+                    return
+                if not still_authorized(ev):
                     controller.stop()
                     return
                 pending["ann"] = ann

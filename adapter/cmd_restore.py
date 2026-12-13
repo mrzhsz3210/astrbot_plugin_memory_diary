@@ -19,6 +19,7 @@ class RestoreCommandsMixin:
         """从回收站恢复最近删除的日记（仅本人、仅私聊）。（``main.restore_diary`` 的实现）"""
         if not self._should_respond(event):
             return
+        still_authorized = self._binding_guard(event)
         if event.get_group_id():
             yield event.plain_result(
                 await self._say(
@@ -31,7 +32,7 @@ class RestoreCommandsMixin:
 
         # v0.7.7 人格隔离：只能看到并恢复当前人格名下的回收站条目
         sender_id, persona_name = await self._diary_identity_info(
-            event.unified_msg_origin, event.get_sender_id()
+            event.unified_msg_origin, self._event_owner(event)
         )
         retention = self._trash_retention_days()
 
@@ -134,6 +135,10 @@ class RestoreCommandsMixin:
         async def diary_restore_waiter(
             controller: SessionController, ev: AstrMessageEvent
         ):
+            if not still_authorized(ev):
+                controller.stop()
+                await ev.send(ev.plain_result("📖 身份或绑定已变化，请重新发起指令。"))
+                return
             text = self._strip_invisible(ev.message_str or "").strip()
             if self._is_cancel(text):
                 await ev.send(

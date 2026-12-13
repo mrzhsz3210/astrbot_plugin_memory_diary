@@ -1075,7 +1075,7 @@ _CONF_README_ORDER = [
     # 10.5 新会话读日记（注入）
     "enable_auto_inject", "local_search_enabled", "search_query_expansion_enabled",
     "search_rerank_enabled", "context_recall_enabled", "inject_default_days", "inject_max_chars",
-    "inject_token_limit", "group_inject_filter", "group_share_map",
+    "inject_token_limit", "group_inject_filter", "group_share_map", "qq_linked_groups",
     "external_material_retention_days", "plugin_activity_sources", "storage_encryption_enabled",
     "storage_encryption_passphrase", "persist_inject",
     # 10.6 写作
@@ -1127,6 +1127,7 @@ _CONF_LABEL_PREFIXES = [
     ("注入日记的 token 上限", "inject_token_limit"),
     ("群聊注入过滤", "group_inject_filter"),
     ("单向群共享", "group_share_map"),
+    ("QQ 群绑定", "qq_linked_groups"),
     ("外部素材保留天数", "external_material_retention_days"),
     ("跨插件活动素材来源", "plugin_activity_sources"),
     ("静态加密日记 ZIP", "storage_encryption_enabled"),

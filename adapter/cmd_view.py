@@ -85,8 +85,11 @@ class ViewCommandsMixin:
         ``f"📖 {label} 的日记：\\n\\n"`` 前缀并入 content 传给这里，
         前缀因此成为首段文本的一部分，不会被拆成单独一条消息。
         """
+        still_authorized = self._binding_guard(event)
         segments = self._split_images_for_send(sender_id, content)
         for seg in segments:
+            if not still_authorized():
+                return
             if not isinstance(seg, dict):
                 continue
             if seg.get("type") == "image":
@@ -126,6 +129,7 @@ class ViewCommandsMixin:
         """查看日记（仅本人、仅私聊）：先列出时间，再按选择发送对应内容。（``main.view_diary`` 的实现）"""
         if not self._should_respond(event):
             return
+        still_authorized = self._binding_guard(event)
         if event.get_group_id():
             yield event.plain_result(
                 await self._say(
@@ -138,7 +142,7 @@ class ViewCommandsMixin:
 
         # v0.7.7 人格隔离：只能看到当前人格名下的日记
         sender_id = await self._diary_identity(
-            event.unified_msg_origin, event.get_sender_id()
+            event.unified_msg_origin, self._event_owner(event)
         )
         # 复审 12：密钥不可用时不要显示成"被篡改"——验签根本做不了，先说明
         if self._secret_key() is None:
@@ -185,6 +189,8 @@ class ViewCommandsMixin:
         )
 
         if not _SESSION_WAITER_OK:
+            if not still_authorized():
+                return
             # 环境不支持会话等待：直接发最新一篇，并提示可用序号/日期参数
             if latest_tampered:
                 yield event.plain_result(
@@ -204,6 +210,10 @@ class ViewCommandsMixin:
         async def diary_view_waiter(
             controller: SessionController, ev: AstrMessageEvent
         ):
+            if not still_authorized(ev):
+                controller.stop()
+                await ev.send(ev.plain_result("📖 身份或绑定已变化，请重新发起指令。"))
+                return
             # P3-14：不可见字符只影响「取消/最新/序号/日期」判断，剥离后不回写消息
             text = self._strip_invisible(ev.message_str or "").strip()
             low = text.lower()
@@ -267,6 +277,9 @@ class ViewCommandsMixin:
                 controller.stop()
                 return
             for name in targets:
+                if not still_authorized(ev):
+                    controller.stop()
+                    return
                 content, tampered = self._load_entry(sender_id, name)
                 if tampered:
                     await ev.send(

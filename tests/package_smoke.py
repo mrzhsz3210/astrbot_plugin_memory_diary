@@ -20,7 +20,14 @@ def checked_json(response):
     return result
 
 
-async def smoke(archive):
+async def upload_plugin(web, path):
+    with path.open("rb") as package:
+        files = {"file": (path.name, package, "application/zip")}
+        result = checked_json(await web.post("/api/plugin/install-upload", files=files))
+    return result["data"]["name"]
+
+
+async def smoke(archive, previous=None):
     # Import after chdir and ASTRBOT_ROOT are set: AstrBot initializes its config on import.
     from astrbot.core import LogBroker, astrbot_config, db_helper
     from astrbot.core.core_lifecycle import AstrBotCoreLifecycle
@@ -42,13 +49,27 @@ async def smoke(archive):
             credentials = {"username": username, "password": password}
             login = checked_json(await web.post("/api/auth/login", json=credentials))
             web.headers["Authorization"] = f"Bearer {login['data']['token']}"
-            with archive.open("rb") as package:
-                files = {"file": (archive.name, package, "application/zip")}
-                installed = checked_json(await web.post("/api/plugin/install-upload", files=files))
-            name = installed["data"]["name"]
+            if previous:
+                from smoke_qq_binding import QQ, OPEN, check_upgrade
+                old_name = await upload_plugin(web, previous)
+                old = core.star_context.get_registered_star(old_name)
+                assert old.activated and old.star_cls
+                old.star_cls._save_diary(QQ, "桃花", origin="private", entry_name_hint="20261022", mode="full")
+                old.star_cls._save_diary(OPEN, "木棉花", origin="private", entry_name_hint="20261023", mode="full")
+                originals = [old.star_cls._diary_path(user).read_bytes() for user in (QQ, OPEN)]
+            name = await upload_plugin(web, archive)
             plugin = core.star_context.get_registered_star(name)
             assert plugin and plugin.activated and plugin.star_cls, "Plugin failed to initialize"
             assert archive.name == f"{name}_{plugin.version}.zip", "Installed version differs from release ZIP"
+            if previous:
+                assert name == old_name
+
+                async def reload_plugin():
+                    checked_json(await web.post("/api/plugin/reload", json={"name": name}))
+                    return core.star_context.get_registered_star(name).star_cls
+
+                await check_upgrade(plugin.star_cls, originals, reload_plugin)
+                plugin = core.star_context.get_registered_star(name)
 
             sample = "今天翻了那本绿色的书。"
             plugin.star_cls._save_diary("428001", sample, "测试读者", origin="private")
@@ -67,8 +88,8 @@ async def smoke(archive):
             capabilities = checked_json(await web.get(f"{prefix}/share/capabilities"))
             assert capabilities["local_save"] is True and capabilities["max_pdf_bytes"] > 0
             users = checked_json(await web.get(f"{prefix}/users"))["users"]
-            assert len(users) == 1 and users[0]["owner"] == "428001"
-            file_key = users[0]["file_key"]
+            assert len(users) == (3 if previous else 1)
+            file_key, = [item["file_key"] for item in users if item["owner"] == "428001"]
             days = checked_json(await web.get(f"{prefix}/days/{file_key}"))["days"]
             assert len(days) == 1
             day = days[0]["day"]
@@ -81,7 +102,10 @@ async def smoke(archive):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
-    archive = parser.parse_args().archive.resolve(strict=True)
+    parser.add_argument("--upgrade-from", type=Path, help="Install a previous plugin ZIP and seed two books first")
+    args = parser.parse_args()
+    archive = args.archive.resolve(strict=True)
+    previous = args.upgrade_from.resolve(strict=True) if args.upgrade_from else None
     if os.environ.get("ASTRBOT_CORE"):
         sys.path.insert(0, str(Path(os.environ["ASTRBOT_CORE"]).resolve()))
     original_cwd = Path.cwd()
@@ -92,7 +116,7 @@ if __name__ == "__main__":
         for directory in ("data/config", "data/plugins", "data/temp"):
             Path(directory).mkdir(parents=True)
         try:
-            asyncio.run(smoke(archive))
+            asyncio.run(smoke(archive, previous))
         finally:
             os.chdir(original_cwd)
     print("PASS: release ZIP installed, dashboard view opened and signed diary read")

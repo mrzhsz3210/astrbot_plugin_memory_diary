@@ -8,6 +8,8 @@ repo: "https://github.com/mrzhsz3210/astrbot_plugin_memory_diary"
 astrbot_version: ">=4.0.0,<5"
 support_platforms:
   - aiocqhttp
+  - qq_official
+  - qq_official_webhook
 social_link: "https://github.com/mrzhsz3210"
 tags:
   - 记忆
