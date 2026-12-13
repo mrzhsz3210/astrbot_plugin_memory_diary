@@ -68,9 +68,22 @@ async def check_private_write():
     assert plugin._diary_path(sender).is_file(), replies
 
     reopened = plugin_type(context, config)
-    content, tampered, name = reopened._load_latest(sender)
+    try:
+        content, tampered, name = reopened._load_latest(sender)
+    finally:
+        await reopened.terminate()
     assert name and not tampered and diary_text in content, (name, tampered, replies)
     print("AstrBot v4.0.0 私聊会话选模、写日记及重开验签读回通过。")
+
+
+async def run_isolated():
+    from astrbot.core import db_helper
+
+    try:
+        await check_private_write()
+    finally:
+        # Release SQLite handles before Windows removes the temporary directory.
+        await db_helper.engine.dispose()
 
 
 if __name__ == "__main__":
@@ -78,6 +91,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="diary-v400-") as tmp:
         os.environ["ASTRBOT_ROOT"] = tmp
         try:
-            asyncio.run(check_private_write())
+            asyncio.run(run_isolated())
         finally:
             loader.cleanup()

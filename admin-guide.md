@@ -3,7 +3,7 @@
 > 本手册面向**部署和维护插件的人**：安装升级、每个配置项、内部机制、数据备份迁移与故障恢复，写得尽量完整。
 > 只是想知道"在聊天里怎么用"，请看更短的 [使用者指南](user-guide.md)。
 
-当前插件版本 **v0.7.12**；日记数据格式为"按天归档 v3"，并保留独立签名对象 `current_self`。插件版本和数据格式版本不是同一个东西，升级时旧格式会自动迁移。
+当前插件版本 **v0.8.0**；日记数据格式为"按天归档 v3"，并保留独立签名对象 `current_self`。插件版本和数据格式版本不是同一个东西，升级时旧格式会自动迁移。
 
 
 ## 五分钟上手教程
@@ -25,7 +25,7 @@
 - **源码 / Docker 部署**：将整个 `astrbot_plugin_memory_diary` 文件夹放入 AstrBot 的 `data/plugins/` 目录；
 - **AstrBot Launcher（Windows）**：放入对应实例的 `...\instances\<实例UUID>\core\data\plugins\`；
 - 也可以在 WebUI 插件页直接上传 `astrbot_plugin_memory_diary.zip` 安装；
-- **依赖**：仅使用 AstrBot 自带的异步网络库 `httpx`（插件目录已附 `requirements.txt`，缺依赖时 AstrBot 会自动安装），没有其他第三方依赖。
+- 插件依赖 `httpx>=0.24` 和 `cryptography>=41.0`，版本要求见随包的 `requirements.txt`。
 
 放好后在 WebUI 插件页重载即可。聊天功能支持 AstrBot 4.x。内嵌日记本需要宿主提供插件视图和 Web API；可使用 AstrBot v4.29.3 或更新的 4.x 稳定版。
 
@@ -46,6 +46,12 @@
 > - 支持 `aiocqhttp`（NapCat 等）、`qq_official` 和 `qq_official_webhook`。私聊绑定使用文本，无需传文件。官方 QQ 能否收发迁移包还取决于机器人权限和适配器的文件能力。
 
 ### 升级
+
+**升级到 v0.8.0**
+
+升级前请备份完整插件数据目录，包含隐藏文件 `.diary_key`。覆盖安装并重载即可，原有日记无需改名或重新签名。只有完成双方确认后才会共享。绑定后备份时还要带上 `diary_links.json`，如有合并前快照，请一同保存 `link_backups/`。
+
+计划回退时，先在新版按需解绑，再备份最新数据和配置。旧版无法识别绑定关系，回退程序不会撤回已经补入原本的日记。
 
 **从 v0.7.1 升级到 v0.7.2**
 

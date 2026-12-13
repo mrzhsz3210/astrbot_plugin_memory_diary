@@ -38,7 +38,7 @@
 
 - `docs/README.md` 是完整版文档的**唯一改动源**；根目录 `README.md` 是展示短版，**不要直接改**。
   发布前把「版本引用块 / 共建者招募 / 更新说明」三节从完整版同步到短版，并核对官网链接
-  （astrbotmemorydiary.ok.kimi.link）与问卷链接是否变化。
+  （https://mrzhsz3210.github.io/memory-diary-docs/）与问卷链接是否变化。
 - `main.py` 的 `@register(...)` 版本号、`metadata.yaml` 的 `version:`、短版 README 版本引用块
   **三处必须同步**，由 `test_metadata_yaml_matches_registration` 与打包时的 README 同步检查共同验证。
 - 发布 zip 只含运行时文件（对照上一版包清单）；**绝不打包** `tests/`、`baseline/`、`docs/`、
