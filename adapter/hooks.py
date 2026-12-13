@@ -147,7 +147,7 @@ class EventHooksMixin:
             logger.warning(f"[memory_diary] 批注注入块读取失败，已跳过: {e}")
             return ""
 
-    async def _maybe_inject_context_recall(self, event: AstrMessageEvent, req: ProviderRequest):
+    async def _context_recall_text(self, event: AstrMessageEvent, still_authorized):
         if not bool(self.config.get("context_recall_enabled", False)) or not bool(
             self.config.get("local_search_enabled", True)
         ):
@@ -163,6 +163,8 @@ class EventHooksMixin:
         identity = await self._diary_identity(
             event.unified_msg_origin, self._event_owner(event)
         )
+        if not still_authorized():
+            return
         result = search_diaries(
             self, identity, query,
             scope="" if current_scope == "private" else current_scope,
@@ -185,7 +187,7 @@ class EventHooksMixin:
                 break
             block += piece
         if block != header:
-            self._deliver_inject(req, block)
+            return block
 
     async def _prepare_mood_turn(self, event):
         if (not self._mood_settings().get("enabled") or self._mood_policy() == "external"
@@ -198,7 +200,10 @@ class EventHooksMixin:
                 or self._is_op_command(text) or scope == "group:unknown"):
             return
         umo = event.unified_msg_origin
+        stamp = self._binding_stamp(event)
         identity = await self._diary_identity(umo, self._event_owner(event))
+        if not stamp or stamp != self._binding_stamp(event):
+            return
         message_id = getattr(getattr(event, "message_obj", None), "message_id", None)
         token = str(message_id) if message_id not in (None, "") else uuid4().hex
         turn_id = hashlib.sha256(f"{umo}\0{token}".encode()).hexdigest()
@@ -209,7 +214,7 @@ class EventHooksMixin:
             return
         turn = self._start_mood_observation(identity, scene, turn_id, umo, text[:1200], sources)
         if _HAS_RESPONSE_HOOK:
-            event.set_extra(_MOOD_TURN, turn)
+            event.set_extra(_MOOD_TURN, (turn, stamp))
         else:
             # 早期 AstrBot 没有回复钩子，仍可从这轮真实用户发言提案。
             event.set_extra(_MOOD_TURN, False)
@@ -223,9 +228,13 @@ class EventHooksMixin:
     def _observe_mood_reply(self, event, resp):
         if not self._mood_settings().get("enabled") or self._mood_policy() == "external":
             return
-        turn = event.get_extra(_MOOD_TURN)
-        if (not turn or getattr(resp, "role", "assistant") != "assistant"
+        pending = event.get_extra(_MOOD_TURN)
+        if (not pending or getattr(resp, "role", "assistant") != "assistant"
                 or getattr(resp, "is_chunk", False) or getattr(resp, "tools_call_name", None)):
+            return
+        turn, stamp = pending
+        if stamp != self._binding_stamp(event):
+            event.set_extra(_MOOD_TURN, False)
             return
         text = (getattr(resp, "completion_text", "") or "").strip()
         if text:
@@ -310,6 +319,8 @@ class EventHooksMixin:
         # context_token_limit<=0）时 _watch_context 会提前返回，样本必须在它之前暂存。
         # 注入完成后由 finally 里的 _refresh_pending_estimate 按注入后的请求重算。
         await self._stage_pending_estimate(event.unified_msg_origin, req)
+        if not still_authorized():
+            return
 
         # 1) 上下文哨兵
         try:
@@ -317,9 +328,16 @@ class EventHooksMixin:
         except Exception as e:
             logger.warning(f"[memory_diary] 上下文哨兵异常: {e}")
 
+        if not still_authorized():
+            return
+        # 批注和人格解析期间仍可解绑。先保存待注入文本，所有等待结束后一次复核。
+        pending_texts = []
+        persistent_text = ""
         try:
             if self._event_scope(event).is_group or not self._companion_yield_active():
-                await self._maybe_inject_context_recall(event, req)
+                recall = await self._context_recall_text(event, still_authorized)
+                if recall:
+                    pending_texts.append(recall)
         except Exception as e:
             logger.warning(f"[memory_diary] 按需历史召回异常，已安静跳过: {e}")
 
@@ -364,7 +382,7 @@ class EventHooksMixin:
                         only_names=new_names,
                     )
                     if extra:
-                        self._deliver_inject(req, INJECT_TEMPLATE.format(diary=extra))
+                        pending_texts.append(INJECT_TEMPLATE.format(diary=extra))
                         rec["names"].update(extra_names)
                         pending_names = set(extra_names)
                         logger.info(
@@ -407,11 +425,7 @@ class EventHooksMixin:
                     inject_diary = (
                         diary + "\n\n" + ann_block if ann_block else diary
                     )
-                    req.system_prompt = (
-                        (req.system_prompt or "")
-                        + "\n\n"
-                        + INJECT_TEMPLATE.format(diary=inject_diary)
-                    )
+                    persistent_text = INJECT_TEMPLATE.format(diary=inject_diary)
                     self._mark_inject_delivered(state_key, cid)
                     rec["names"].update(names)
                 elif tampered_any:
@@ -459,11 +473,16 @@ class EventHooksMixin:
             inject_diary = diary + ("\n\n" + ann_block if ann_block else "")
             if not still_authorized():
                 return
-            self._deliver_inject(req, INJECT_TEMPLATE.format(diary=inject_diary))
+            pending_texts.append(INJECT_TEMPLATE.format(diary=inject_diary))
             logger.info(f"[memory_diary] 已在新会话为用户 {sender_id} 注入日记")
         except Exception as e:
             logger.warning(f"[memory_diary] 注入日记异常: {e}")
         finally:
+            if (pending_texts or persistent_text) and still_authorized():
+                for text in pending_texts:
+                    self._deliver_inject(req, text)
+                if persistent_text:
+                    req.system_prompt = (req.system_prompt or "") + "\n\n" + persistent_text
             # 注入完成后重算本次静态估算：校准样本 E 要与真正发出去的请求同口径
             self._refresh_pending_estimate(event.unified_msg_origin, req)
 

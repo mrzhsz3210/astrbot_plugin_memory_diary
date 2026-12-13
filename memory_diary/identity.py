@@ -94,20 +94,23 @@ class IdentityMixin:
     def _event_scope(self, event):
         return self._event_address(event)[1]
 
-    def _binding_guard(self, event):
-        """Capture the authorization before waiting for a reply or an activity."""
+    def _binding_stamp(self, event):
+        """Only the current transport, scope and set of link IDs can resume a turn."""
         raw = str(event.get_sender_id() or "")
         origin = str(event.unified_msg_origin)
         owner, scope = self._event_address(event)
-        records = tuple(self._links.by_user.get(owner, ()))
+        if not owner or self._terminated:
+            return None
+        records = tuple(link.number for link in self._links.by_user.get(owner, ()))
+        return origin, raw, owner, scope, records
+
+    def _binding_guard(self, event):
+        """Capture the authorization before waiting for a reply or an activity."""
+        stamp = self._binding_stamp(event)
 
         def current(reply=None):
             ev = reply if reply is not None else event
-            return bool(owner and not self._terminated
-                        and str(ev.unified_msg_origin) == origin
-                        and str(ev.get_sender_id()) == raw
-                        and self._event_address(ev) == (owner, scope)
-                        and tuple(self._links.by_user.get(owner, ())) == records)
+            return stamp is not None and self._binding_stamp(ev) == stamp
         return current
 
     def _binding_busy(self, *users):

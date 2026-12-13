@@ -9,7 +9,7 @@ from unittest.mock import patch
 from astrbot.api.provider import ProviderRequest
 
 from annotation_testkit import ann_data, make_annotation, seed_diary
-from harness.fakes import make_event
+from harness.fakes import FakeLLMResponse, make_event
 from harness.world import World, message
 from image_testkit import png, replace_zip_entry
 
@@ -550,3 +550,96 @@ async def test_binding_pending_reload_and_concurrent_confirmation_no_reuse():
         results = await asyncio.gather(*(cmd(i, "/绑定日记 确认 " + receipt) for _ in range(2)))
         assert sum("已绑定" in text for text in results) == 1 and len(p._links.links) == 1
         assert len(json.loads(p._links.path.read_bytes())["payload"]["links"]) == 1
+
+
+async def test_binding_group_lookup_does_not_require_a_preexisting_group_route():
+    # Even identical private/member OpenID strings never imply diary access.
+    async with World(config=CONFIG) as world:
+        i = world.refactor
+        p = i.plugin
+        link = await pair(i)
+        ev = chat("你好", user=OPEN, group=CLOUD_GROUP)
+        assert not p._event_owner(ev)
+        ref = await cmd(i, "/日记群标识", user=OPEN, group=CLOUD_GROUP)
+        assert "群查询编号" in ref and OPEN not in ref and CLOUD_GROUP not in ref
+        assert not p._event_owner(ev)
+        p.config["group_require_at"] = True
+        assert not await cmd(i, "/日记群标识", user=OPEN, group=CLOUD_GROUP)
+        p.config["group_require_at"] = False
+        p.config["allowed_users"] = QQ
+        assert not await cmd(i, "/日记群标识", user=OPEN, group=CLOUD_GROUP)
+        p.config["allowed_users"] = f"{QQ},{OPEN}"
+        p.config["qq_linked_groups"] = f"{link.number}/{CLOUD_GROUP}/{OPEN}={GROUP}"
+        assert p._event_owner(ev) == QQ and str(p._event_scope(ev)) == "group:" + GROUP
+
+
+async def test_binding_revocation_during_persona_lookup_discards_pending_work():
+    config = dict(CONFIG, context_recall_enabled=True, enable_auto_inject=False,
+                  context_token_limit=0)
+    async with World(config=config) as world:
+        i = world.refactor
+        p = i.plugin
+        p._save_diary(QQ, "南淮大学 私人资料", origin="private", mode="full")
+        link = await pair(i)
+        ev = chat("上次我们讨论的南淮大学是什么", user=OPEN)
+        assert "私人资料" in await inject(i, ev)
+        original = p._diary_identity
+
+        async def switching(*args, **kwargs):
+            result = await original(*args, **kwargs)
+            if p._links.links:
+                assert "已解绑" in await cmd(i, "/解绑日记 确认 " + link.number)
+            return result
+
+        with patch.object(p, "_diary_identity", switching):
+            assert "私人资料" not in await inject(i, ev)
+            assert not p._links.links
+            link = await pair(i)
+            await i.run_handler("memo_cmd", chat("/记一下 不应入账", user=OPEN))
+            assert not p._links.links
+            assert not p._load_memos(QQ) and not p._load_memos(OPEN)
+
+
+async def test_binding_unlink_during_annotation_does_not_deliver_earlier_recall():
+    async with World(config=dict(CONFIG, context_recall_enabled=True)) as world:
+        i = world.refactor
+        p = i.plugin
+        link = await pair(i)
+        p._save_diary(QQ, "南淮大学 私人资料", origin="private", mode="full")
+
+        async def revoke(*args, **kwargs):
+            assert "已解绑" in await cmd(i, "/解绑日记 确认 " + link.number)
+            return ""
+
+        with patch.object(p, "_annotation_block_for_inject", revoke):
+            req = await inject(i, chat("上次我们讨论的南淮大学是什么", user=OPEN))
+        assert not p._links.links and "私人资料" not in req
+
+
+async def test_binding_reconnect_does_not_resume_mood_or_sentinel_from_old_link():
+    async with World(config=dict(CONFIG, chat_mood={"enabled": True})) as world:
+        i = world.refactor
+        p = i.plugin
+        link = await pair(i)
+        ev = chat("今天终于到了", user=OPEN)
+        await inject(i, ev)
+        assert ev.get_extra("memory_diary.chat_mood.turn")
+        assert "已解绑" in await cmd(i, "/解绑日记 确认 " + link.number)
+        new_link = await pair(i)
+        assert new_link.number != link.number
+        with patch.object(p, "_schedule_mood_turn") as observe:
+            await p.on_llm_response(ev, FakeLLMResponse("这条回复属于上一次绑定。"))
+            observe.assert_not_called()
+
+        original = p._diary_identity
+
+        async def revoke(*args, **kwargs):
+            result = await original(*args, **kwargs)
+            assert "已解绑" in await cmd(i, "/解绑日记 确认 " + new_link.number)
+            return result
+
+        with patch.object(p, "_watch_ratios", return_value=(0.1, 0.2)), \
+                patch.object(p, "_context_limit", return_value=1), \
+                patch.object(p, "_diary_identity", revoke):
+            await p._watch_context(ev, ProviderRequest(prompt="这次请求不再允许后台写日记"))
+        assert not p._links.links and not p._diary_tasks and not p._writing

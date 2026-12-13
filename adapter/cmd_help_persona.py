@@ -117,7 +117,10 @@ class HelpPersonaCommandsMixin:
             )
             return
         # v0.7.7 人格隔离：形象档案跟随当前人格的日记本
+        still_authorized = self._binding_guard(event)
         sender_id = await self._diary_identity(umo, self._event_owner(event))
+        if not still_authorized():
+            return
         arg = self._strip_invisible(self._command_arg(event)).strip()
         parts = arg.split(None, 1)
         action = parts[0] if parts else ""

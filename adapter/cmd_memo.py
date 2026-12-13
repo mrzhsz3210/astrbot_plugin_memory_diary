@@ -21,9 +21,12 @@ class MemoCommandsMixin:
         if not self._should_respond(event):
             return
         # v0.7.7 人格隔离：备忘跟随当前人格的日记本
+        still_authorized = self._binding_guard(event)
         sender_id = await self._diary_identity(
             event.unified_msg_origin, self._event_owner(event)
         )
+        if not still_authorized():
+            return
         raw_text = event.message_str or ""
         # P3-13：零宽/方向控制字符只用于「判定指令与内容」，备忘内容一律保存原文——
         # 对整条消息剥离会破坏 ZWJ emoji（👨\u200d👩\u200d👧 会被拆成三个独立人像）
@@ -95,9 +98,12 @@ class MemoCommandsMixin:
                 )
             )
             return
+        still_authorized = self._binding_guard(event)
         sender_id = await self._diary_identity(
             event.unified_msg_origin, self._event_owner(event)
         )
+        if not still_authorized():
+            return
         memos = self._load_memos(sender_id)
         if not memos:
             yield event.plain_result(
@@ -137,6 +143,8 @@ class MemoCommandsMixin:
         sender_id = await self._diary_identity(
             event.unified_msg_origin, self._event_owner(event)
         )
+        if not still_authorized():
+            return
         memos = self._load_memos(sender_id)
         if not memos:
             yield event.plain_result(

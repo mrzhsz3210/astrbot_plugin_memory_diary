@@ -249,9 +249,12 @@ class SettingsCommandsMixin:
                 )
                 return
             # 没有人格管理器的旧宿主沿用用户本；支持人格时凭证必须绑定到可确认的本子。
+            still_authorized = self._binding_guard(event)
             owner, persona_name = await self._diary_identity_info(
                 event.unified_msg_origin, sender_id, strict=getattr(self.context, "persona_manager", None) is not None,
             )
+            if not still_authorized():
+                return
             if not owner:
                 yield event.plain_result("当前人格无法确认，请在目标私聊会话中重试。")
                 return
@@ -322,7 +325,10 @@ class SettingsCommandsMixin:
         umo = event.unified_msg_origin
         # v0.7.7 人格隔离：状态页展示的是当前人格名下的日记本；
         # 哨兵/注入状态键仍按原始 sender（与 hooks 的状态命名空间一致）
+        still_authorized = self._binding_guard(event)
         diary_id = await self._diary_identity(umo, self._event_owner(event))
+        if not still_authorized():
+            return
         # 群聊里不展示个人日记统计与实例级校准观测（同群可见，属元数据暴露）；
         # 上下文占用/哨兵状态是群会话本身的信息，保留展示。
         in_group = bool(event.get_group_id())
@@ -433,6 +439,8 @@ class SettingsCommandsMixin:
             context_line = f"· 当前上下文：约 {used}/{limit} tokens（{pct}%，估算值）"
             calib_line = ""
 
+        if not still_authorized():
+            return
         lines = [
             "📖 日记状态：",
             f"· 日记：{diary_info}",
@@ -566,9 +574,12 @@ class SettingsCommandsMixin:
         arg = self._command_arg(event)
 
         # v0.7.7 人格隔离：可注入的篇目来自当前人格名下的日记本
+        still_authorized = self._binding_guard(event)
         diary_id = await self._diary_identity(
             event.unified_msg_origin, self._event_owner(event)
         )
+        if not still_authorized():
+            return
         corrupt = self._corrupt_notice(diary_id)
         if corrupt:
             yield event.plain_result(corrupt)
@@ -620,6 +631,8 @@ class SettingsCommandsMixin:
             return
         umo = event.unified_msg_origin
         cid = await self._curr_cid(umo)
+        if not still_authorized():
+            return
         # P1-4：去重记录与待注入按 (umo, sender) 命名空间化——群聊里 A 读过的篇目
         # 不能挡住 B 的 /注入日记，B 的待注入也只能给 B 的下一轮请求用。
         state_key = self._inject_state_key(umo, sender_id, bool(event.get_group_id()))
@@ -662,4 +675,5 @@ class SettingsCommandsMixin:
                 "注入是临时一次性的：只带入紧接着的那一轮回复，不长期占用上下文；\n"
                 "想让她在整个会话里一直记得，可在配置里开「注入持久化」。"
             )
-        yield event.plain_result(said + (f"\n{dup_note}" if dup_note else ""))
+        if still_authorized():
+            yield event.plain_result(said + (f"\n{dup_note}" if dup_note else ""))

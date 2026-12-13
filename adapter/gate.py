@@ -36,6 +36,10 @@ class GateMixin:
                 "[memory_diary] 用户身份或白名单未通过，已静默忽略指令"
             )
             return False
+        return self._addressed_to_me(event)
+
+    def _addressed_to_me(self, event: AstrMessageEvent) -> bool:
+        """只判断是否在叫我。调用方另行检查身份和白名单。"""
         if not event.get_group_id():
             return True
         self_id = ""

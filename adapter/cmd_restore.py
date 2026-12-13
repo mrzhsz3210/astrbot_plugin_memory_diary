@@ -34,6 +34,8 @@ class RestoreCommandsMixin:
         sender_id, persona_name = await self._diary_identity_info(
             event.unified_msg_origin, self._event_owner(event)
         )
+        if not still_authorized():
+            return
         retention = self._trash_retention_days()
 
         # v0.7.7（Bug C）：回收站关闭不等于"没有恢复途径"——自动备份是

@@ -30,13 +30,10 @@ class AnnotationCommandsMixin:
         if not self._annotations_enabled():
             yield event.plain_result("📖 批注功能未开启（管理员可在配置页开启）。")
             return
-        yield event.plain_result(
-            self.annotations_view_text(
-                await self._diary_identity(
-                    event.unified_msg_origin, self._event_owner(event)
-                )
-            )
-        )
+        still_authorized = self._binding_guard(event)
+        identity = await self._diary_identity(event.unified_msg_origin, self._event_owner(event))
+        if still_authorized():
+            yield event.plain_result(self.annotations_view_text(identity))
 
     async def _handle_writeback_annotation(self, event: AstrMessageEvent):
         """把讨论收敛后的批注写回（仅私聊，需用户签字确认，可悬置）。（``main.writeback_annotation`` 的实现）"""
@@ -52,6 +49,8 @@ class AnnotationCommandsMixin:
 
         umo = event.unified_msg_origin
         sender_id = await self._diary_identity(umo, self._event_owner(event))
+        if not still_authorized():
+            return
         # 列之前先用同一个编号口径探一下有没有可写回的批注（无则直接给固定文案）
         try:
             has_any = self.annotation_by_index(sender_id, 1) is not None

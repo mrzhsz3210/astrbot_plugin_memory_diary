@@ -77,6 +77,8 @@ class TransferCommandsMixin:
         sender_id = await self._diary_identity(
             event.unified_msg_origin, self._event_owner(event)
         )
+        if not still_authorized():
+            return
         if self._secret_key() is None:
             yield event.plain_result(
                 "📖 签名密钥（.diary_key）不可读，没法导出——"

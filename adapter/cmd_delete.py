@@ -35,6 +35,8 @@ class DeleteCommandsMixin:
         sender_id, persona_name = await self._diary_identity_info(
             event.unified_msg_origin, self._event_owner(event)
         )
+        if not still_authorized():
+            return
         remaining = self._op_cooldown_remaining(sender_id)
         if remaining > 0:
             canned = f"⏳ 日记操作太频繁啦，请 {remaining} 分钟后再操作。"

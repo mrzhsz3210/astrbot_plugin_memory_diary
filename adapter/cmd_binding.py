@@ -180,7 +180,10 @@ class BindingCommandsMixin:
         yield event.plain_result(text)
 
     async def _handle_diary_group_ref(self, event: AstrMessageEvent):
-        if self._terminated or not self._should_respond(event):
+        # The lookup is used to establish a group route. An identical C2C and
+        # member ID deliberately has no diary owner until that route is approved.
+        if (self._terminated or not self._is_allowed(event.get_sender_id())
+                or not self._links.refresh() or not self._addressed_to_me(event)):
             return
         scope = scope_from_event(event)
         endpoint = self._chat_endpoint(event)

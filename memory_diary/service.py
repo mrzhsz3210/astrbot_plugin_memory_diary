@@ -1748,6 +1748,7 @@ class ServiceMixin:
         if limit <= 0 or (remind_ratio <= 0 and auto_ratio <= 0):
             return
 
+        still_authorized = self._binding_guard(event)
         umo = event.unified_msg_origin
         base = self._estimate_tokens(req)
         key = ""
@@ -1760,6 +1761,8 @@ class ServiceMixin:
                 key = await self._provider_key(umo, req)
         used = int(base * self._calib_factor(key))
         cid = await self._curr_cid(umo)
+        if not still_authorized():
+            return
         if self._token_estimation_v2():
             # 记下本次哨兵口径的占用，供 /日记状态 与手动写日记门槛复用：
             # 三处看到同一个数，避免"哨兵说该写了、状态页说没满"。
@@ -1790,7 +1793,7 @@ class ServiceMixin:
             if not owner:
                 return
             sender_id = await self._diary_identity(umo, owner)
-            if sender_id in self._writing or self._terminated:
+            if sender_id in self._writing or not still_authorized():
                 return
             self._writing.add(sender_id)
             was_reminded = state["reminded"]
