@@ -27,4 +27,4 @@
 
 [使用指南与管理员手册](https://mrzhsz3210.github.io/memory-diary-docs/) · [离线日记修复工具](https://github.com/mrzhsz3210/memory-diary-repair)
 
-感谢提出 NapCat 与 QQ 官方机器人记忆互通需求的用户，感谢参与问题定位、测试和文档维护的朋友。
+特别感谢 [B站@砚憨](https://space.bilibili.com/3546753840187461) 最早反馈从 NapCat 切换到 QQ 官方机器人后读不到原日记的问题，并协助完成日记绑定的实机验收。也谢谢参与问题定位、测试和文档维护的朋友。

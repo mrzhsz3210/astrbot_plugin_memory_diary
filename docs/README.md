@@ -8,13 +8,17 @@
 
 <h1 align="center">致下一个失忆的自己</h1>
 
+<p align="center">
+  <img width="100%" src="https://raw.githubusercontent.com/mrzhsz3210/astrbot_plugin_memory_diary/main/docs/assets/diary-trio.png" alt="没药、零陵香和茴香围着一本摊开的日记">
+</p>
+
 <p align="center">记忆日记（astrbot_plugin_memory_diary）· AstrBot 插件</p>
 
 **在旧对话里写下今天，在新对话里接着聊。**
 
 发 `/日记 完整`，让 TA 给下一个自己留一篇日记。用 `/reset` 重置会话后，正常说第一句话，TA 就会读到交接信和最近日记的节选。默认回看最近 7 天，范围可调。想找更早的约定，发 `/回忆 关键词` 就能核对日期、场景和原文。
 
-> 当前插件版本 **v0.8.0**。支持 NapCat 与 QQ 官方机器人共用日记。原日记沿用按天归档 v3 格式和原签名密钥。
+> 当前插件版本 **v0.8.0**。支持 OneBot v11（含 NapCat）和 QQ 官方机器人（WebSocket、Webhook）。切换入口后，经双方确认即可接着写原来的日记。
 
 [官方文档](https://mrzhsz3210.github.io/memory-diary-docs/) · [日记修复工具](https://github.com/mrzhsz3210/memory-diary-repair) · [完整更新日志](https://github.com/mrzhsz3210/astrbot_plugin_memory_diary/blob/main/CHANGELOG.md)
 
@@ -23,6 +27,12 @@
 
 > 📝 **用户调研**：如果你用过「记忆日记」，欢迎填一下[这份问卷](https://v.wjx.cn/vm/O37Ws86.aspx#)（约 4–5 分钟）。
 > 想了解真实使用体验、最痛的地方和下一版最该改什么；匿名为主、联系方式选填，不收集聊天记录、日记内容或配置，结果只做汇总。
+
+### 安装与数据使用
+
+- **安装**　使用 AstrBot 4.x（`>=4.0.0,<5`），在插件市场搜索「记忆日记」，或将 [Release 中的插件 ZIP](https://github.com/mrzhsz3210/astrbot_plugin_memory_diary/releases/latest) 上传到 WebUI 并重载。依赖为 `httpx>=0.24` 和 `cryptography>=41.0`。
+- **数据**　日记和绑定关系保存在本机 `data/plugin_data/astrbot_plugin_memory_diary/`。写作时会把相关对话交给配置的模型，接续时会把选中的日记内容带入模型上下文。使用外部服务前请确认群成员知情，并核对服务商的数据处理规则。模型生成的记录可能有误，重要信息请对照原文。
+- **随包文档**　插件目录里的 [user-guide.md](https://github.com/mrzhsz3210/astrbot_plugin_memory_diary/blob/main/user-guide.md) 面向使用者，[admin-guide.md](https://github.com/mrzhsz3210/astrbot_plugin_memory_diary/blob/main/admin-guide.md) 说明了白名单、备份、恢复和配置。
 
 **第一次用？从这里开始：[五分钟上手教程](#五分钟上手教程)。**
 
@@ -116,6 +126,7 @@
 | @puppe110 | 「/reset 后注入假成功」的根因定位与修复方案 |
 | @Sil-Future | 跨入口记忆互通的场景分析与方案设计（v0.6.2 外部写入 API 的由来） |
 | [B站@音無立華](https://space.bilibili.com/380963071) | 多人格日记混写与误删无法恢复的问题反馈（v0.7.7 人格隔离与回收站的由来）；并提供 DEBUG 日志与截图，定位推理泄漏与外部删除两条事故链 |
+| [B站@砚憨](https://space.bilibili.com/3546753840187461) | 最早反馈从 NapCat 切换到 QQ 官方机器人后读不到原日记的问题，并协助完成 v0.8.0 日记绑定的实机验收 |
 
 **特别致谢**（来自作者）：
 
